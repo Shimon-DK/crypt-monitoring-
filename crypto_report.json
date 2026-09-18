@@ -1,0 +1,44 @@
+{
+    "generated_at": "2026-09-10 21:53:18",
+    "total_coins_analyzed": 50,
+    "total_market_cap_usd": 2609819529306,
+    "top_gainers": [
+        {
+            "name": "Monero",
+            "symbol": "xmr",
+            "change_24h": 0.50797
+        },
+        {
+            "name": "LEO Token",
+            "symbol": "leo",
+            "change_24h": 0.18764
+        },
+        {
+            "name": "Figure Heloc",
+            "symbol": "figr_heloc",
+            "change_24h": 0.05292
+        }
+    ],
+    "top_losers": [
+        {
+            "name": "Bitcoin Cash",
+            "symbol": "bch",
+            "change_24h": -12.24911
+        },
+        {
+            "name": "Zcash",
+            "symbol": "zec",
+            "change_24h": -10.88229
+        },
+        {
+            "name": "Uniswap",
+            "symbol": "uni",
+            "change_24h": -8.42159
+        }
+    ],
+    "highest_volume": {
+        "name": "Tether",
+        "symbol": "usdt",
+        "volume_usd": 59622912751
+    }
+}

@@ -1,7 +1,27 @@
+import time
 from abc import ABC, abstractmethod
+from functools import wraps
 
 import requests
+
 from models import CryptoAsset
+
+
+def retry(attempts=3, delay=2, exceptions=(requests.exceptions.RequestException,)):
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            for attempt in range(attempts):
+                try:
+                    return func(*args, **kwargs)
+                except exceptions:
+                    if attempt == attempts - 1:
+                        raise
+                    time.sleep(delay)
+
+        return wrapper
+
+    return decorator
 
 
 class CryptoDataSource(ABC):
@@ -19,6 +39,11 @@ class CoinGeckoProvider(CryptoDataSource):
         "&page=1"
     )
 
+    @retry(
+        attempts=3,
+        delay=2,
+        exceptions=(requests.exceptions.RequestException,),
+    )
     def get_assets(self) -> list[CryptoAsset]:
         response = requests.get(self.URL, timeout=10)
         response.raise_for_status()
@@ -29,15 +54,12 @@ class CoinGeckoProvider(CryptoDataSource):
             CryptoAsset(
                 name=coin["name"],
                 symbol=coin["symbol"],
-                change_24h=(
-                    coin["price_change_percentage_24h"]
-                    if coin["price_change_percentage_24h"] is not None
-                    else 0
-                ),
+                change_24h=coin["price_change_percentage_24h"],
                 total_volume=coin["total_volume"],
                 market_cap=coin["market_cap"],
             )
             for coin in coins
+            if coin["price_change_percentage_24h"] is not None
         ]
 
 
@@ -47,6 +69,11 @@ class CoinMarketCapProvider(CryptoDataSource):
     def __init__(self, api_key: str):
         self.api_key = api_key
 
+    @retry(
+        attempts=3,
+        delay=2,
+        exceptions=(requests.exceptions.RequestException,),
+    )
     def get_assets(self) -> list[CryptoAsset]:
         headers = {
             "X-CMC_PRO_API_KEY": self.api_key,
@@ -73,13 +100,10 @@ class CoinMarketCapProvider(CryptoDataSource):
             CryptoAsset(
                 name=coin["name"],
                 symbol=coin["symbol"],
-                change_24h=(
-                    coin["quote"]["USD"]["percent_change_24h"]
-                    if coin["quote"]["USD"]["percent_change_24h"] is not None
-                    else 0
-                ),
+                change_24h=coin["quote"]["USD"]["percent_change_24h"],
                 total_volume=coin["quote"]["USD"]["volume_24h"],
                 market_cap=coin["quote"]["USD"]["market_cap"],
             )
             for coin in coins
+            if coin["quote"]["USD"]["percent_change_24h"] is not None
         ]

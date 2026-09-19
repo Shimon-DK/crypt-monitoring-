@@ -5,13 +5,20 @@ class CryptoCollection:
     def __init__(self, assets: list[CryptoAsset]):
         self.assets = assets
 
+    @staticmethod
+    def _validate_limit(limit):
+        if limit < 1:
+            raise ValueError("limit должен быть не меньше 1")
+
     def top_gainers(self, limit=3):
+        self._validate_limit(limit)
         return sorted(
             self.assets,
             reverse=True,
         )[:limit]
 
     def top_losers(self, limit=3):
+        self._validate_limit(limit)
         return sorted(
             self.assets,
         )[:limit]

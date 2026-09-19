@@ -3,9 +3,10 @@ import json
 from abc import ABC, abstractmethod
 from datetime import datetime
 
-from collection import CryptoCollection
 from rich.console import Console
 from rich.table import Table
+
+from collection import CryptoCollection
 
 
 class ReportOutput(ABC):
@@ -18,33 +19,36 @@ class ConsoleOutput(ReportOutput):
     def __init__(self, console: Console):
         self.console = console
 
+    def _create_change_table(self, title, assets, style):
+        table = Table(title=title)
+        table.add_column("Монета")
+        table.add_column("Изменение за 24ч")
+
+        for asset in assets:
+            table.add_row(
+                asset.name,
+                f"{asset.change_24h:.2f}%",
+                style=style,
+            )
+
+        return table
+
     def generate(self, collection: CryptoCollection, top: int):
         gainers = collection.top_gainers(top)
         losers = collection.top_losers(top)
         highest_volume = collection.highest_volume()
         total_market_cap = collection.total_market_cap()
 
-        gainers_table = Table(title=f"Топ-{top} лидеров роста")
-        gainers_table.add_column("Монета")
-        gainers_table.add_column("Изменение за 24ч")
-
-        for asset in gainers:
-            gainers_table.add_row(
-                asset.name,
-                f"{asset.change_24h:.2f}%",
-                style="green",
-            )
-
-        losers_table = Table(title=f"Топ-{top} лидеров падения")
-        losers_table.add_column("Монета")
-        losers_table.add_column("Изменение за 24ч")
-
-        for asset in losers:
-            losers_table.add_row(
-                asset.name,
-                f"{asset.change_24h:.2f}%",
-                style="red",
-            )
+        gainers_table = self._create_change_table(
+            f"Топ-{top} лидеров роста",
+            gainers,
+            "green",
+        )
+        losers_table = self._create_change_table(
+            f"Топ-{top} лидеров падения",
+            losers,
+            "red",
+        )
 
         summary_table = Table(title="Сводные показатели")
         summary_table.add_column("Показатель")

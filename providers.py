@@ -39,11 +39,7 @@ class CoinGeckoProvider(CryptoDataSource):
         "&page=1"
     )
 
-    @retry(
-        attempts=3,
-        delay=2,
-        exceptions=(requests.exceptions.RequestException,),
-    )
+    @retry()
     def get_assets(self) -> list[CryptoAsset]:
         response = requests.get(self.URL, timeout=10)
         response.raise_for_status()
@@ -69,11 +65,7 @@ class CoinMarketCapProvider(CryptoDataSource):
     def __init__(self, api_key: str):
         self.api_key = api_key
 
-    @retry(
-        attempts=3,
-        delay=2,
-        exceptions=(requests.exceptions.RequestException,),
-    )
+    @retry()
     def get_assets(self) -> list[CryptoAsset]:
         headers = {
             "X-CMC_PRO_API_KEY": self.api_key,

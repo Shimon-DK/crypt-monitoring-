@@ -8,7 +8,7 @@ from rich.console import Console
 
 from outputs import ConsoleOutput, CsvOutput, JsonOutput
 from providers import CoinGeckoProvider, CoinMarketCapProvider
-from service import CryptoAnalysisService
+from service import CryptoAnalysisService, NoDataForAnalysisError
 
 app = typer.Typer()
 
@@ -41,23 +41,12 @@ PROVIDERS = {
 }
 
 
-def create_console_output(console: Console):
-    return ConsoleOutput(console)
-
-
 def create_json_output():
     return JsonOutput("crypto_report.json")
 
 
 def create_csv_output():
     return CsvOutput("crypto_report.csv")
-
-
-OUTPUTS = {
-    "console": create_console_output,
-    "json": create_json_output,
-    "csv": create_csv_output,
-}
 
 
 @app.command()
@@ -82,14 +71,18 @@ def run(
     if source not in PROVIDERS:
         raise typer.BadParameter("source должен быть coingecko или coinmarketcap")
 
-    if output not in OUTPUTS:
+    console = Console()
+    outputs = {
+        "console": lambda: ConsoleOutput(console),
+        "json": create_json_output,
+        "csv": create_csv_output,
+    }
+
+    if output not in outputs:
         raise typer.BadParameter("output должен быть console, json или csv")
 
     provider = PROVIDERS[source]()
-    console = Console()
-    formatter = (
-        create_console_output(console) if output == "console" else OUTPUTS[output]()
-    )
+    formatter = outputs[output]()
 
     service = CryptoAnalysisService(
         provider=provider,
@@ -99,6 +92,10 @@ def run(
     try:
         with console.status("[bold green]Получение данных...", spinner="dots"):
             service.run(top)
+    except NoDataForAnalysisError:
+        logger.error("Источник %s не вернул данные для анализа", source)
+        console.print("[yellow]Источник не вернул данные для анализа.[/yellow]")
+        raise typer.Exit(code=1)
     except requests.exceptions.RequestException:
         logger.exception("Не удалось получить данные из источника %s", source)
         console.print("[red]Не удалось получить данные. Попробуйте позже.[/red]")

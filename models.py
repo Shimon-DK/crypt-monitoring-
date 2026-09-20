@@ -9,6 +9,24 @@ class CryptoAsset:
     total_volume: float
     market_cap: float
 
+    def __post_init__(self):
+        for field_name in ("name", "symbol"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str):
+                raise TypeError(f"{field_name} должен быть строкой")
+            if not value.strip():
+                raise ValueError(f"{field_name} не может быть пустым")
+
+        for field_name in ("change_24h", "total_volume", "market_cap"):
+            value = getattr(self, field_name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"{field_name} должен быть числом")
+
+        if self.total_volume < 0:
+            raise ValueError("total_volume не может быть отрицательным")
+        if self.market_cap < 0:
+            raise ValueError("market_cap не может быть отрицательным")
+
     def __lt__(self, other):
         return self.change_24h < other.change_24h
 

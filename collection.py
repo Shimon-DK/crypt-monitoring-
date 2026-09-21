@@ -5,6 +5,18 @@ class CryptoCollection:
     def __init__(self, assets: list[CryptoAsset]):
         self.assets = assets
 
+    def __iter__(self):
+        return iter(self.assets)
+
+    def __getitem__(self, key):
+        if isinstance(key, str):
+            for asset in self.assets:
+                if asset.symbol == key:
+                    return asset
+            raise KeyError(key)
+
+        return self.assets[key]
+
     @staticmethod
     def _validate_limit(limit):
         if limit < 1:

@@ -1,0 +1,121 @@
+import pytest
+
+from collection import CryptoCollection
+from models import CryptoAsset
+
+
+@pytest.fixture
+def asset_factory():
+    def create_asset(**overrides):
+        values = {
+            "name": "Bitcoin",
+            "symbol": "BTC",
+            "change_24h": 5.5,
+            "total_volume": 1_000,
+            "market_cap": 10_000,
+        }
+        values.update(overrides)
+        return CryptoAsset(**values)
+
+    return create_asset
+
+
+@pytest.fixture
+def assets(asset_factory):
+    return [
+        asset_factory(),
+        asset_factory(
+            name="Ethereum",
+            symbol="ETH",
+            change_24h=-2.0,
+            total_volume=3_000,
+            market_cap=8_000,
+        ),
+        asset_factory(
+            name="Solana",
+            symbol="SOL",
+            change_24h=1.25,
+            total_volume=2_000,
+            market_cap=6_000,
+        ),
+        asset_factory(
+            name="Dogecoin",
+            symbol="DOGE",
+            change_24h=-7.5,
+            total_volume=500,
+            market_cap=1_000,
+        ),
+    ]
+
+
+@pytest.fixture
+def collection(assets):
+    return CryptoCollection(assets)
+
+
+@pytest.fixture
+def coingecko_api_response():
+    return [
+        {
+            "name": "Bitcoin",
+            "symbol": "btc",
+            "price_change_percentage_24h": 4.5,
+            "total_volume": 1_000,
+            "market_cap": 10_000,
+        },
+        {
+            "name": "Ethereum",
+            "symbol": "eth",
+            "price_change_percentage_24h": -2.0,
+            "total_volume": 2_000,
+            "market_cap": 8_000,
+        },
+        {
+            "name": "FreshCoin",
+            "symbol": "fresh",
+            "price_change_percentage_24h": None,
+            "total_volume": 100,
+            "market_cap": 500,
+        },
+    ]
+
+
+@pytest.fixture
+def coinmarketcap_api_response():
+    return {
+        "data": [
+            {
+                "name": "Bitcoin",
+                "symbol": "BTC",
+                "quote": {
+                    "USD": {
+                        "percent_change_24h": 4.5,
+                        "volume_24h": 1_000,
+                        "market_cap": 10_000,
+                    }
+                },
+            },
+            {
+                "name": "Ethereum",
+                "symbol": "ETH",
+                "quote": {
+                    "USD": {
+                        "percent_change_24h": -2.0,
+                        "volume_24h": 2_000,
+                        "market_cap": 8_000,
+                    }
+                },
+            },
+            {
+                "name": "FreshCoin",
+                "symbol": "FRESH",
+                "quote": {
+                    "USD": {
+                        "percent_change_24h": None,
+                        "volume_24h": 100,
+                        "market_cap": 500,
+                    }
+                },
+            },
+        ]
+    }

@@ -78,22 +78,11 @@ def test_text_fields_reject_wrong_types(asset_factory, field_name, value):
         asset_factory(**{field_name: value})
 
 
-@pytest.mark.parametrize(
-    "field_name",
-    ["change_24h", "total_volume", "market_cap"],
-)
-def test_numeric_fields_reject_wrong_types(asset_factory, field_name):
+@pytest.mark.parametrize("field_name", ["change_24h", "total_volume", "market_cap"])
+@pytest.mark.parametrize("invalid_value", ["100", True])
+def test_numeric_fields_reject_wrong_types(asset_factory, field_name, invalid_value):
     with pytest.raises(TypeError):
-        asset_factory(**{field_name: "100"})
-
-
-@pytest.mark.parametrize(
-    "field_name",
-    ["change_24h", "total_volume", "market_cap"],
-)
-def test_numeric_fields_reject_bool(asset_factory, field_name):
-    with pytest.raises(TypeError):
-        asset_factory(**{field_name: True})
+        asset_factory(**{field_name: invalid_value})
 
 
 @pytest.mark.parametrize("field_name", ["total_volume", "market_cap"])

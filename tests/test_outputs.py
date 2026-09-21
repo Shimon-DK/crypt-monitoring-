@@ -6,38 +6,13 @@ from datetime import datetime
 import pytest
 from rich.console import Console
 
-from collection import CryptoCollection
 from outputs import ConsoleOutput, CsvOutput, JsonOutput, ReportOutput
 
 
 @pytest.fixture
-def output_collection(asset_factory):
-    return CryptoCollection(
-        [
-            asset_factory(name="Биткоин", symbol="BTC"),
-            asset_factory(
-                name="Ethereum",
-                symbol="ETH",
-                change_24h=-2.0,
-                total_volume=3_000,
-                market_cap=8_000,
-            ),
-            asset_factory(
-                name="Solana",
-                symbol="SOL",
-                change_24h=1.25,
-                total_volume=2_000,
-                market_cap=6_000,
-            ),
-            asset_factory(
-                name="Dogecoin",
-                symbol="DOGE",
-                change_24h=-7.5,
-                total_volume=500,
-                market_cap=1_000,
-            ),
-        ]
-    )
+def output_collection(collection):
+    collection["BTC"].name = "Биткоин"
+    return collection
 
 
 def test_report_output_cannot_be_instantiated():
@@ -78,8 +53,16 @@ def test_console_output_contains_report_data(output_collection):
     text = buffer.getvalue()
     assert "Топ-1 лидеров роста" in text
     assert "Топ-1 лидеров падения" in text
-    assert "Биткоин" in text
-    assert "Dogecoin" in text
+    gainers_section = text.split("Топ-1 лидеров роста", 1)[1].split(
+        "Топ-1 лидеров падения", 1
+    )[0]
+    losers_section = text.split("Топ-1 лидеров падения", 1)[1].split(
+        "Максимальный объём торгов", 1
+    )[0]
+    assert "Биткоин" in gainers_section
+    assert "Биткоин" not in losers_section
+    assert "Dogecoin" in losers_section
+    assert "Dogecoin" not in gainers_section
     assert "Solana" not in text
     assert "Максимальный объём торгов" in text
     assert "Ethereum" in text

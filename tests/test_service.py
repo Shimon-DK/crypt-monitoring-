@@ -9,11 +9,17 @@ from providers import CryptoDataSource
 from service import CryptoAnalysisService, NoDataForAnalysisError
 
 
-def test_service_passes_provider_assets_to_output(assets):
+@pytest.fixture
+def service_dependencies():
     provider = Mock(spec=CryptoDataSource)
     output = Mock(spec=ReportOutput)
-    provider.get_assets.return_value = assets
     service = CryptoAnalysisService(provider=provider, output=output)
+    return service, provider, output
+
+
+def test_service_passes_provider_assets_to_output(assets, service_dependencies):
+    service, provider, output = service_dependencies
+    provider.get_assets.return_value = assets
 
     service.run(top=2)
 
@@ -25,11 +31,9 @@ def test_service_passes_provider_assets_to_output(assets):
     assert generated_top == 2
 
 
-def test_service_raises_when_provider_returns_no_assets():
-    provider = Mock(spec=CryptoDataSource)
-    output = Mock(spec=ReportOutput)
+def test_service_raises_when_provider_returns_no_assets(service_dependencies):
+    service, provider, output = service_dependencies
     provider.get_assets.return_value = []
-    service = CryptoAnalysisService(provider=provider, output=output)
 
     with pytest.raises(NoDataForAnalysisError):
         service.run(top=3)
@@ -38,12 +42,10 @@ def test_service_raises_when_provider_returns_no_assets():
     output.generate.assert_not_called()
 
 
-def test_service_propagates_provider_request_exception():
-    provider = Mock(spec=CryptoDataSource)
-    output = Mock(spec=ReportOutput)
+def test_service_propagates_provider_request_exception(service_dependencies):
+    service, provider, output = service_dependencies
     request_error = requests.exceptions.RequestException("API unavailable")
     provider.get_assets.side_effect = request_error
-    service = CryptoAnalysisService(provider=provider, output=output)
 
     with pytest.raises(requests.exceptions.RequestException) as raised:
         service.run(top=3)

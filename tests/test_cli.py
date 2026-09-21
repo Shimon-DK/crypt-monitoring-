@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -13,54 +14,78 @@ def runner():
     return CliRunner()
 
 
-def test_run_uses_selected_dependencies_and_passes_top(runner):
+@pytest.fixture
+def cli_dependencies():
     provider = Mock(name="provider")
     provider_factory = Mock(return_value=provider)
-    output = Mock(name="json_output")
-    service = Mock(name="service")
-
-    with (
-        patch.dict(cli.PROVIDERS, {"coingecko": provider_factory}, clear=True),
-        patch("cli.create_json_output", return_value=output) as output_factory,
-        patch("cli.CryptoAnalysisService", return_value=service) as service_class,
-    ):
-        result = runner.invoke(
-            cli.app,
-            ["--source", "coingecko", "--output", "json", "--top", "7"],
-        )
-
-    assert result.exit_code == 0
-    provider_factory.assert_called_once_with()
-    output_factory.assert_called_once_with()
-    service_class.assert_called_once_with(provider=provider, output=output)
-    service.run.assert_called_once_with(7)
-
-
-@pytest.mark.parametrize("source", ["coingecko", "coinmarketcap"])
-def test_run_selects_source(runner, source):
     providers = {
-        "coingecko": Mock(name="coingecko_factory"),
-        "coinmarketcap": Mock(name="coinmarketcap_factory"),
+        "coingecko": provider_factory,
+        "coinmarketcap": Mock(
+            name="coinmarketcap_factory",
+            return_value=Mock(name="coinmarketcap_provider"),
+        ),
     }
-    selected_provider = Mock(name=f"{source}_provider")
-    providers[source].return_value = selected_provider
-    output = Mock(name="console_output")
+    output = Mock(name="output")
     service = Mock(name="service")
 
     with (
         patch.dict(cli.PROVIDERS, providers, clear=True),
-        patch("cli.ConsoleOutput", return_value=output),
+        patch("cli.ConsoleOutput", return_value=output) as console_output_factory,
+        patch("cli.create_json_output", return_value=output) as json_output_factory,
+        patch("cli.create_csv_output", return_value=output) as csv_output_factory,
         patch("cli.CryptoAnalysisService", return_value=service) as service_class,
     ):
-        result = runner.invoke(cli.app, ["--source", source])
+        yield SimpleNamespace(
+            provider=provider,
+            provider_factory=provider_factory,
+            providers=providers,
+            output=output,
+            service=service,
+            service_class=service_class,
+            output_factories={
+                "cli.ConsoleOutput": console_output_factory,
+                "cli.create_json_output": json_output_factory,
+                "cli.create_csv_output": csv_output_factory,
+            },
+        )
+
+
+def test_run_uses_selected_dependencies_and_passes_top(runner, cli_dependencies):
+    result = runner.invoke(
+        cli.app,
+        ["--source", "coingecko", "--output", "json", "--top", "7"],
+    )
+
+    assert result.exit_code == 0
+    cli_dependencies.provider_factory.assert_called_once_with()
+    cli_dependencies.output_factories[
+        "cli.create_json_output"
+    ].assert_called_once_with()
+    cli_dependencies.service_class.assert_called_once_with(
+        provider=cli_dependencies.provider,
+        output=cli_dependencies.output,
+    )
+    cli_dependencies.service.run.assert_called_once_with(7)
+
+
+@pytest.mark.parametrize("source", ["coingecko", "coinmarketcap"])
+def test_run_selects_source(runner, cli_dependencies, source):
+    providers = cli_dependencies.providers
+    selected_provider = Mock(name=f"{source}_provider")
+    providers[source].return_value = selected_provider
+
+    result = runner.invoke(cli.app, ["--source", source])
 
     assert result.exit_code == 0
     providers[source].assert_called_once_with()
     for other_source, factory in providers.items():
         if other_source != source:
             factory.assert_not_called()
-    service_class.assert_called_once_with(provider=selected_provider, output=output)
-    service.run.assert_called_once_with(3)
+    cli_dependencies.service_class.assert_called_once_with(
+        provider=selected_provider,
+        output=cli_dependencies.output,
+    )
+    cli_dependencies.service.run.assert_called_once_with(3)
 
 
 @pytest.mark.parametrize(
@@ -71,17 +96,16 @@ def test_run_selects_source(runner, source):
         ("csv", "cli.create_csv_output", False),
     ],
 )
-def test_run_selects_output(runner, output_name, factory_target, receives_console):
-    provider = Mock(name="provider")
-    output = Mock(name=f"{output_name}_output")
-    service = Mock(name="service")
+def test_run_selects_output(
+    runner,
+    cli_dependencies,
+    output_name,
+    factory_target,
+    receives_console,
+):
+    output_factory = cli_dependencies.output_factories[factory_target]
 
-    with (
-        patch.dict(cli.PROVIDERS, {"coingecko": Mock(return_value=provider)}, clear=True),
-        patch(factory_target, return_value=output) as output_factory,
-        patch("cli.CryptoAnalysisService", return_value=service) as service_class,
-    ):
-        result = runner.invoke(cli.app, ["--output", output_name])
+    result = runner.invoke(cli.app, ["--output", output_name])
 
     assert result.exit_code == 0
     if receives_console:
@@ -89,23 +113,21 @@ def test_run_selects_output(runner, output_name, factory_target, receives_consol
         assert isinstance(output_factory.call_args.args[0], cli.Console)
     else:
         output_factory.assert_called_once_with()
-    service_class.assert_called_once_with(provider=provider, output=output)
-    service.run.assert_called_once_with(3)
+    for other_target, factory in cli_dependencies.output_factories.items():
+        if other_target != factory_target:
+            factory.assert_not_called()
+    cli_dependencies.service_class.assert_called_once_with(
+        provider=cli_dependencies.provider,
+        output=cli_dependencies.output,
+    )
+    cli_dependencies.service.run.assert_called_once_with(3)
 
 
-def test_run_uses_default_top(runner):
-    provider = Mock(name="provider")
-    service = Mock(name="service")
-
-    with (
-        patch.dict(cli.PROVIDERS, {"coingecko": Mock(return_value=provider)}, clear=True),
-        patch("cli.ConsoleOutput", return_value=Mock(name="console_output")),
-        patch("cli.CryptoAnalysisService", return_value=service),
-    ):
-        result = runner.invoke(cli.app)
+def test_run_uses_default_top(runner, cli_dependencies):
+    result = runner.invoke(cli.app)
 
     assert result.exit_code == 0
-    service.run.assert_called_once_with(3)
+    cli_dependencies.service.run.assert_called_once_with(3)
 
 
 @pytest.mark.parametrize(
@@ -126,17 +148,15 @@ def test_invalid_arguments_do_not_start_service(runner, arguments, message_fragm
     service_class.assert_not_called()
 
 
-def test_request_exception_is_logged_and_shown_without_traceback(runner):
-    provider = Mock(name="provider")
-    service = Mock(name="service")
-    service.run.side_effect = requests.exceptions.RequestException("API unavailable")
+def test_request_exception_is_logged_and_shown_without_traceback(
+    runner,
+    cli_dependencies,
+):
+    cli_dependencies.service.run.side_effect = requests.exceptions.RequestException(
+        "API unavailable"
+    )
 
-    with (
-        patch.dict(cli.PROVIDERS, {"coingecko": Mock(return_value=provider)}, clear=True),
-        patch("cli.ConsoleOutput", return_value=Mock(name="console_output")),
-        patch("cli.CryptoAnalysisService", return_value=service),
-        patch("cli.logger.exception") as log_exception,
-    ):
+    with patch("cli.logger.exception") as log_exception:
         result = runner.invoke(cli.app)
 
     assert result.exit_code == 1
@@ -149,17 +169,13 @@ def test_request_exception_is_logged_and_shown_without_traceback(runner):
     )
 
 
-def test_no_data_error_is_logged_and_shown_without_traceback(runner):
-    provider = Mock(name="provider")
-    service = Mock(name="service")
-    service.run.side_effect = NoDataForAnalysisError
+def test_no_data_error_is_logged_and_shown_without_traceback(
+    runner,
+    cli_dependencies,
+):
+    cli_dependencies.service.run.side_effect = NoDataForAnalysisError
 
-    with (
-        patch.dict(cli.PROVIDERS, {"coingecko": Mock(return_value=provider)}, clear=True),
-        patch("cli.ConsoleOutput", return_value=Mock(name="console_output")),
-        patch("cli.CryptoAnalysisService", return_value=service),
-        patch("cli.logger.error") as log_error,
-    ):
+    with patch("cli.logger.error") as log_error:
         result = runner.invoke(cli.app)
 
     assert result.exit_code == 1

@@ -258,3 +258,13 @@ def test_coinmarketcap_without_api_key_does_not_start_service(runner, monkeypatc
     provider_class.assert_not_called()
     service_class.assert_not_called()
     storage.save.assert_not_called()
+
+
+def test_coinmarketcap_provider_uses_api_key_from_environment(monkeypatch):
+    monkeypatch.setenv("COINMARKETCAP_API_KEY", "test-api-key")
+
+    with patch("cli.CoinMarketCapProvider") as provider_class:
+        provider = cli.create_coinmarketcap_provider()
+
+    provider_class.assert_called_once_with("test-api-key")
+    assert provider is provider_class.return_value

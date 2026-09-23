@@ -1,7 +1,8 @@
 from cli import create_app
-from storage import JsonStorage
+from settings import settings
+from storage_factory import create_storage
 
-storage = JsonStorage("crypto_snapshots.json")
+storage = create_storage(settings.storage)
 app = create_app(storage)
 
 if __name__ == "__main__":

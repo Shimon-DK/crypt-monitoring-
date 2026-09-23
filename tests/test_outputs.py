@@ -1,18 +1,12 @@
 import csv
 import io
-import json
-from datetime import datetime
+from unittest.mock import Mock
 
 import pytest
 from rich.console import Console
 
 from outputs import ConsoleOutput, CsvOutput, JsonOutput, ReportOutput
-
-
-@pytest.fixture
-def output_collection(collection):
-    collection["BTC"].name = "Биткоин"
-    return collection
+from storage import JsonStorage
 
 
 def test_report_output_cannot_be_instantiated():
@@ -26,7 +20,7 @@ def test_report_output_cannot_be_instantiated():
         lambda tmp_path: ConsoleOutput(
             Console(file=io.StringIO(), force_terminal=False)
         ),
-        lambda tmp_path: JsonOutput(tmp_path / "report.json"),
+        lambda tmp_path: JsonOutput(JsonStorage(tmp_path / "report.json")),
         lambda tmp_path: CsvOutput(tmp_path / "report.csv"),
     ],
     ids=["console", "json", "csv"],
@@ -38,7 +32,7 @@ def test_outputs_implement_report_output_interface(output_factory, tmp_path):
     assert callable(output.generate)
 
 
-def test_console_output_contains_report_data(output_collection):
+def test_console_output_contains_report_data(report_results):
     buffer = io.StringIO()
     console = Console(
         file=buffer,
@@ -48,7 +42,13 @@ def test_console_output_contains_report_data(output_collection):
     )
     output = ConsoleOutput(console)
 
-    output.generate(output_collection, top=1)
+    console_results = {
+        **report_results,
+        "top_gainers": report_results["top_gainers"][:1],
+        "top_losers": report_results["top_losers"][:1],
+    }
+
+    output.generate(console_results, top=1)
 
     text = buffer.getvalue()
     assert "Топ-1 лидеров роста" in text
@@ -71,39 +71,20 @@ def test_console_output_contains_report_data(output_collection):
     assert "25000" in text
 
 
-def test_json_output_writes_complete_report(output_collection, tmp_path):
-    report_path = tmp_path / "report.json"
-    output = JsonOutput(report_path)
+def test_json_output_delegates_to_json_storage(report_results):
+    storage = Mock(spec=JsonStorage)
+    output = JsonOutput(storage)
 
-    output.generate(output_collection, top=2)
+    output.generate(report_results, top=2)
 
-    assert report_path.is_file()
-    report = json.loads(report_path.read_text(encoding="utf-8"))
-    datetime.strptime(report["generated_at"], "%Y-%m-%d %H:%M:%S")
-    assert report["total_coins_analyzed"] == 4
-    assert report["total_market_cap_usd"] == 25_000
-    assert report["top_gainers"] == [
-        {"name": "Биткоин", "symbol": "BTC", "change_24h": 5.5},
-        {"name": "Solana", "symbol": "SOL", "change_24h": 1.25},
-    ]
-    assert report["top_losers"] == [
-        {"name": "Dogecoin", "symbol": "DOGE", "change_24h": -7.5},
-        {"name": "Ethereum", "symbol": "ETH", "change_24h": -2.0},
-    ]
-    assert report["highest_volume"] == {
-        "name": "Ethereum",
-        "symbol": "ETH",
-        "volume_usd": 3_000,
-    }
-    assert isinstance(report["total_market_cap_usd"], int)
-    assert isinstance(report["top_gainers"][0]["change_24h"], float)
+    storage.save.assert_called_once_with(report_results)
 
 
-def test_csv_output_writes_ordered_rows(output_collection, tmp_path):
+def test_csv_output_writes_ordered_rows(report_results, tmp_path):
     report_path = tmp_path / "report.csv"
     output = CsvOutput(report_path)
 
-    output.generate(output_collection, top=2)
+    output.generate(report_results, top=2)
 
     assert report_path.is_file()
     with report_path.open(encoding="utf-8", newline="") as report_file:

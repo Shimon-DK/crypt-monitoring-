@@ -54,6 +54,58 @@ def collection(assets):
 
 
 @pytest.fixture
+def report_results():
+    return {
+        "generated_at": "2026-09-21 12:00:00",
+        "coins": [
+            {
+                "name": "Биткоин",
+                "symbol": "BTC",
+                "change_24h": 5.5,
+                "total_volume": 1_000,
+                "market_cap": 10_000,
+            },
+            {
+                "name": "Ethereum",
+                "symbol": "ETH",
+                "change_24h": -2.0,
+                "total_volume": 3_000,
+                "market_cap": 8_000,
+            },
+            {
+                "name": "Solana",
+                "symbol": "SOL",
+                "change_24h": 1.25,
+                "total_volume": 2_000,
+                "market_cap": 6_000,
+            },
+            {
+                "name": "Dogecoin",
+                "symbol": "DOGE",
+                "change_24h": -7.5,
+                "total_volume": 500,
+                "market_cap": 1_000,
+            },
+        ],
+        "total_coins_analyzed": 4,
+        "total_market_cap_usd": 25_000,
+        "top_gainers": [
+            {"name": "Биткоин", "symbol": "BTC", "change_24h": 5.5},
+            {"name": "Solana", "symbol": "SOL", "change_24h": 1.25},
+        ],
+        "top_losers": [
+            {"name": "Dogecoin", "symbol": "DOGE", "change_24h": -7.5},
+            {"name": "Ethereum", "symbol": "ETH", "change_24h": -2.0},
+        ],
+        "highest_volume": {
+            "name": "Ethereum",
+            "symbol": "ETH",
+            "volume_usd": 3_000,
+        },
+    }
+
+
+@pytest.fixture
 def coingecko_api_response():
     return [
         {

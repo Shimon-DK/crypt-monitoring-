@@ -7,6 +7,7 @@ from typer.testing import CliRunner
 
 import cli
 from service import NoDataForAnalysisError
+from storage import BaseStorage, JsonStorage
 
 
 @pytest.fixture
@@ -16,6 +17,7 @@ def runner():
 
 @pytest.fixture
 def cli_dependencies():
+    storage = Mock(spec=BaseStorage)
     provider = Mock(name="provider")
     provider_factory = Mock(return_value=provider)
     providers = {
@@ -27,6 +29,8 @@ def cli_dependencies():
     }
     output = Mock(name="output")
     service = Mock(name="service")
+    results = Mock(name="results")
+    service.run.return_value = results
 
     with (
         patch.dict(cli.PROVIDERS, providers, clear=True),
@@ -35,12 +39,16 @@ def cli_dependencies():
         patch("cli.create_csv_output", return_value=output) as csv_output_factory,
         patch("cli.CryptoAnalysisService", return_value=service) as service_class,
     ):
+        app = cli.create_app(storage)
         yield SimpleNamespace(
+            app=app,
+            storage=storage,
             provider=provider,
             provider_factory=provider_factory,
             providers=providers,
             output=output,
             service=service,
+            results=results,
             service_class=service_class,
             output_factories={
                 "cli.ConsoleOutput": console_output_factory,
@@ -51,8 +59,16 @@ def cli_dependencies():
 
 
 def test_run_uses_selected_dependencies_and_passes_top(runner, cli_dependencies):
+    calls = []
+    cli_dependencies.storage.save.side_effect = lambda results: calls.append(
+        "storage"
+    )
+    cli_dependencies.output.generate.side_effect = lambda results, top: calls.append(
+        "output"
+    )
+
     result = runner.invoke(
-        cli.app,
+        cli_dependencies.app,
         ["--source", "coingecko", "--output", "json", "--top", "7"],
     )
 
@@ -63,9 +79,16 @@ def test_run_uses_selected_dependencies_and_passes_top(runner, cli_dependencies)
     ].assert_called_once_with()
     cli_dependencies.service_class.assert_called_once_with(
         provider=cli_dependencies.provider,
-        output=cli_dependencies.output,
     )
     cli_dependencies.service.run.assert_called_once_with(7)
+    cli_dependencies.storage.save.assert_called_once_with(cli_dependencies.results)
+    cli_dependencies.output.generate.assert_called_once_with(
+        cli_dependencies.results,
+        7,
+    )
+    assert cli_dependencies.storage.save.call_args.args[0] is cli_dependencies.results
+    assert cli_dependencies.output.generate.call_args.args[0] is cli_dependencies.results
+    assert calls == ["storage", "output"]
 
 
 @pytest.mark.parametrize("source", ["coingecko", "coinmarketcap"])
@@ -74,7 +97,7 @@ def test_run_selects_source(runner, cli_dependencies, source):
     selected_provider = Mock(name=f"{source}_provider")
     providers[source].return_value = selected_provider
 
-    result = runner.invoke(cli.app, ["--source", source])
+    result = runner.invoke(cli_dependencies.app, ["--source", source])
 
     assert result.exit_code == 0
     providers[source].assert_called_once_with()
@@ -83,9 +106,13 @@ def test_run_selects_source(runner, cli_dependencies, source):
             factory.assert_not_called()
     cli_dependencies.service_class.assert_called_once_with(
         provider=selected_provider,
-        output=cli_dependencies.output,
     )
     cli_dependencies.service.run.assert_called_once_with(3)
+    cli_dependencies.storage.save.assert_called_once_with(cli_dependencies.results)
+    cli_dependencies.output.generate.assert_called_once_with(
+        cli_dependencies.results,
+        3,
+    )
 
 
 @pytest.mark.parametrize(
@@ -105,7 +132,7 @@ def test_run_selects_output(
 ):
     output_factory = cli_dependencies.output_factories[factory_target]
 
-    result = runner.invoke(cli.app, ["--output", output_name])
+    result = runner.invoke(cli_dependencies.app, ["--output", output_name])
 
     assert result.exit_code == 0
     if receives_console:
@@ -118,16 +145,33 @@ def test_run_selects_output(
             factory.assert_not_called()
     cli_dependencies.service_class.assert_called_once_with(
         provider=cli_dependencies.provider,
-        output=cli_dependencies.output,
     )
     cli_dependencies.service.run.assert_called_once_with(3)
+    cli_dependencies.storage.save.assert_called_once_with(cli_dependencies.results)
+    cli_dependencies.output.generate.assert_called_once_with(
+        cli_dependencies.results,
+        3,
+    )
 
 
 def test_run_uses_default_top(runner, cli_dependencies):
-    result = runner.invoke(cli.app)
+    result = runner.invoke(cli_dependencies.app)
 
     assert result.exit_code == 0
     cli_dependencies.service.run.assert_called_once_with(3)
+    cli_dependencies.storage.save.assert_called_once_with(cli_dependencies.results)
+    cli_dependencies.output.generate.assert_called_once_with(
+        cli_dependencies.results,
+        3,
+    )
+
+
+def test_json_export_uses_separate_path_from_persistent_storage():
+    persistent_storage = JsonStorage("crypto_snapshots.json")
+    json_output = cli.create_json_output()
+
+    assert json_output.storage.file_path == "crypto_report.json"
+    assert json_output.storage.file_path != persistent_storage.file_path
 
 
 @pytest.mark.parametrize(
@@ -139,13 +183,18 @@ def test_run_uses_default_top(runner, cli_dependencies):
         (["--top", "-1"], "top"),
     ],
 )
-def test_invalid_arguments_do_not_start_service(runner, arguments, message_fragment):
-    with patch("cli.CryptoAnalysisService") as service_class:
-        result = runner.invoke(cli.app, arguments)
+def test_invalid_arguments_do_not_start_service(
+    runner,
+    cli_dependencies,
+    arguments,
+    message_fragment,
+):
+    result = runner.invoke(cli_dependencies.app, arguments)
 
     assert result.exit_code != 0
     assert message_fragment in result.output.lower()
-    service_class.assert_not_called()
+    cli_dependencies.service_class.assert_not_called()
+    cli_dependencies.storage.save.assert_not_called()
 
 
 def test_request_exception_is_logged_and_shown_without_traceback(
@@ -157,12 +206,14 @@ def test_request_exception_is_logged_and_shown_without_traceback(
     )
 
     with patch("cli.logger.exception") as log_exception:
-        result = runner.invoke(cli.app)
+        result = runner.invoke(cli_dependencies.app)
 
     assert result.exit_code == 1
     assert "Не удалось получить данные. Попробуйте позже." in result.output
     assert "Traceback" not in result.output
     assert not isinstance(result.exception, requests.exceptions.RequestException)
+    cli_dependencies.storage.save.assert_not_called()
+    cli_dependencies.output.generate.assert_not_called()
     log_exception.assert_called_once_with(
         "Не удалось получить данные из источника %s",
         "coingecko",
@@ -176,12 +227,14 @@ def test_no_data_error_is_logged_and_shown_without_traceback(
     cli_dependencies.service.run.side_effect = NoDataForAnalysisError
 
     with patch("cli.logger.error") as log_error:
-        result = runner.invoke(cli.app)
+        result = runner.invoke(cli_dependencies.app)
 
     assert result.exit_code == 1
     assert "Источник не вернул данные для анализа." in result.output
     assert "Traceback" not in result.output
     assert not isinstance(result.exception, NoDataForAnalysisError)
+    cli_dependencies.storage.save.assert_not_called()
+    cli_dependencies.output.generate.assert_not_called()
     log_error.assert_called_once_with(
         "Источник %s не вернул данные для анализа",
         "coingecko",
@@ -190,15 +243,18 @@ def test_no_data_error_is_logged_and_shown_without_traceback(
 
 def test_coinmarketcap_without_api_key_does_not_start_service(runner, monkeypatch):
     monkeypatch.delenv("COINMARKETCAP_API_KEY", raising=False)
+    storage = Mock(spec=BaseStorage)
+    app = cli.create_app(storage)
 
     with (
         patch("cli.CoinMarketCapProvider") as provider_class,
         patch("cli.CryptoAnalysisService") as service_class,
     ):
-        result = runner.invoke(cli.app, ["--source", "coinmarketcap"])
+        result = runner.invoke(app, ["--source", "coinmarketcap"])
 
     assert result.exit_code != 0
     assert "COINMARKETCAP_API_KEY" in result.output
     assert ".env" in result.output
     provider_class.assert_not_called()
     service_class.assert_not_called()
+    storage.save.assert_not_called()

@@ -10,6 +10,7 @@ def test_crypto_asset_stores_fields():
         change_24h=3.25,
         total_volume=1_000,
         market_cap=10_000,
+        price=100.0,
     )
 
     assert asset.name == "Bitcoin"
@@ -17,6 +18,7 @@ def test_crypto_asset_stores_fields():
     assert asset.change_24h == 3.25
     assert asset.total_volume == 1_000
     assert asset.market_cap == 10_000
+    assert asset.price == 100.0
 
 
 def test_assets_with_equal_fields_are_equal(asset_factory):
@@ -57,6 +59,12 @@ def test_negative_change_is_allowed(asset_factory):
     assert asset.change_24h == -12.5
 
 
+def test_zero_integer_price_is_allowed(asset_factory):
+    asset = asset_factory(price=0)
+
+    assert asset.price == 0
+
+
 @pytest.mark.parametrize(
     ("field_name", "value"),
     [
@@ -78,24 +86,32 @@ def test_text_fields_reject_wrong_types(asset_factory, field_name, value):
         asset_factory(**{field_name: value})
 
 
-@pytest.mark.parametrize("field_name", ["change_24h", "total_volume", "market_cap"])
+@pytest.mark.parametrize(
+    "field_name", ["change_24h", "total_volume", "market_cap", "price"]
+)
 @pytest.mark.parametrize("invalid_value", ["100", True])
 def test_numeric_fields_reject_wrong_types(asset_factory, field_name, invalid_value):
     with pytest.raises(TypeError):
         asset_factory(**{field_name: invalid_value})
 
 
-@pytest.mark.parametrize("field_name", ["total_volume", "market_cap"])
+@pytest.mark.parametrize("field_name", ["total_volume", "market_cap", "price"])
 def test_non_negative_fields_reject_negative_values(asset_factory, field_name):
     with pytest.raises(ValueError):
         asset_factory(**{field_name: -1})
 
 
-def test_missing_required_argument_is_rejected():
-    with pytest.raises(TypeError):
-        CryptoAsset(
-            name="Bitcoin",
-            symbol="BTC",
-            change_24h=1.0,
-            total_volume=1_000,
-        )
+@pytest.mark.parametrize("missing_field", ["market_cap", "price"])
+def test_missing_required_argument_is_rejected(missing_field):
+    values = {
+        "name": "Bitcoin",
+        "symbol": "BTC",
+        "change_24h": 1.0,
+        "total_volume": 1_000,
+        "market_cap": 10_000,
+        "price": 100.0,
+    }
+    del values[missing_field]
+
+    with pytest.raises(TypeError, match=missing_field):
+        CryptoAsset(**values)

@@ -40,6 +40,7 @@ class CryptoAnalysisService:
                     "change_24h": asset.change_24h,
                     "total_volume": asset.total_volume,
                     "market_cap": asset.market_cap,
+                    "price": asset.price,
                 }
                 for asset in assets
             ],

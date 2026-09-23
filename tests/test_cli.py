@@ -7,7 +7,7 @@ from typer.testing import CliRunner
 
 import cli
 from service import NoDataForAnalysisError
-from storage import BaseStorage, JsonStorage
+from storage import BaseStorage, JsonStorage, SqliteStorage
 
 
 @pytest.fixture
@@ -55,6 +55,22 @@ def cli_dependencies():
                 "cli.create_json_output": json_output_factory,
                 "cli.create_csv_output": csv_output_factory,
             },
+        )
+
+
+@pytest.fixture
+def sqlite_cli_dependencies(sqlite_connection):
+    storage = SqliteStorage(sqlite_connection)
+    provider_factory = Mock(name="provider_factory")
+    with (
+        patch.dict(cli.PROVIDERS, {"coingecko": provider_factory}, clear=True),
+        patch("cli.CryptoAnalysisService") as service_class,
+    ):
+        yield SimpleNamespace(
+            app=cli.create_app(storage),
+            storage=storage,
+            provider_factory=provider_factory,
+            service_class=service_class,
         )
 
 
@@ -268,3 +284,72 @@ def test_coinmarketcap_provider_uses_api_key_from_environment(monkeypatch):
 
     provider_class.assert_called_once_with("test-api-key")
     assert provider is provider_class.return_value
+
+
+def test_list_snapshots_shows_saved_ids_without_fetching_api(
+    runner, sqlite_cli_dependencies, report_results
+):
+    deps = sqlite_cli_dependencies
+    deps.storage.save(report_results)
+
+    with patch.object(
+        deps.storage, "list_snapshots", wraps=deps.storage.list_snapshots
+    ) as list_method:
+        result = runner.invoke(deps.app, ["list-snapshots"])
+
+    assert result.exit_code == 0
+    list_method.assert_called_once_with()
+    snapshot = deps.storage.list_snapshots()[0]
+    assert f"{snapshot['id']}  {snapshot['created_at']}" in result.output
+    deps.provider_factory.assert_not_called()
+    deps.service_class.assert_not_called()
+
+
+def test_compare_snapshots_shows_sql_comparison_without_fetching_api(
+    runner, sqlite_cli_dependencies, report_results
+):
+    deps = sqlite_cli_dependencies
+    deps.storage.save(report_results)
+    later_results = {
+        **report_results,
+        "generated_at": "2026-09-21 13:00:00",
+        "coins": [
+            {**coin, "price": coin["price"] + 5}
+            for coin in report_results["coins"]
+        ],
+    }
+    deps.storage.save(later_results)
+    first, second = deps.storage.list_snapshots()
+
+    with patch.object(
+        deps.storage, "compare_snapshots", wraps=deps.storage.compare_snapshots
+    ) as compare_method:
+        result = runner.invoke(
+            deps.app,
+            ["compare-snapshots", str(first["id"]), str(second["id"])],
+        )
+
+    assert result.exit_code == 0
+    compare_method.assert_called_once_with(first["id"], second["id"])
+    assert "Биткоин (BTC)" in result.output
+    assert "100.0" in result.output
+    assert "105.0" in result.output
+    assert "+5" in result.output
+    deps.provider_factory.assert_not_called()
+    deps.service_class.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["list-snapshots"], ["compare-snapshots", "1", "2"]],
+)
+def test_sqlite_commands_reject_json_storage(runner, cli_dependencies, command):
+    deps = cli_dependencies
+
+    result = runner.invoke(deps.app, command)
+
+    assert result.exit_code == 1
+    assert "STORAGE=sqlite" in result.output
+    deps.provider_factory.assert_not_called()
+    deps.service_class.assert_not_called()
+    deps.storage.save.assert_not_called()

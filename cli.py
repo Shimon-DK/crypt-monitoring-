@@ -8,7 +8,7 @@ from outputs import ConsoleOutput, CsvOutput, JsonOutput
 from providers import CoinGeckoProvider, CoinMarketCapProvider
 from service import CryptoAnalysisService, NoDataForAnalysisError
 from settings import settings
-from storage import BaseStorage, JsonStorage
+from storage import BaseStorage, JsonStorage, SqliteStorage
 
 logging.basicConfig(
     filename="app.log",
@@ -48,8 +48,15 @@ def create_csv_output():
 def create_app(storage: BaseStorage) -> typer.Typer:
     app = typer.Typer()
 
-    @app.command()
+    def sqlite_storage() -> SqliteStorage:
+        if not isinstance(storage, SqliteStorage):
+            typer.echo("Эта команда доступна только при STORAGE=sqlite")
+            raise typer.Exit(code=1)
+        return storage
+
+    @app.callback(invoke_without_command=True)
     def run(
+        ctx: typer.Context,
         source: str = typer.Option(
             "coingecko",
             "--source",
@@ -67,6 +74,9 @@ def create_app(storage: BaseStorage) -> typer.Typer:
             help="Количество лидеров роста и падения",
         ),
     ):
+        if ctx.invoked_subcommand is not None:
+            return
+
         if source not in PROVIDERS:
             raise typer.BadParameter("source должен быть coingecko или coinmarketcap")
 
@@ -97,5 +107,19 @@ def create_app(storage: BaseStorage) -> typer.Typer:
             logger.exception("Не удалось получить данные из источника %s", source)
             console.print("[red]Не удалось получить данные. Попробуйте позже.[/red]")
             raise typer.Exit(code=1)
+
+    @app.command("list-snapshots")
+    def list_snapshots():
+        for snapshot in sqlite_storage().list_snapshots():
+            typer.echo(f"{snapshot['id']}  {snapshot['created_at']}")
+
+    @app.command("compare-snapshots")
+    def compare_snapshots(first_id: int, second_id: int):
+        for coin in sqlite_storage().compare_snapshots(first_id, second_id):
+            typer.echo(
+                f"{coin['name']} ({coin['symbol']}): "
+                f"{coin['first_price']} → {coin['second_price']} "
+                f"({coin['price_change']:+g})"
+            )
 
     return app

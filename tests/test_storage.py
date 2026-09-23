@@ -1,9 +1,27 @@
 import json
+import sqlite3
 from copy import deepcopy
 
 import pytest
 
-from storage import BaseStorage, JsonStorage
+from storage import BaseStorage, JsonStorage, SqliteStorage
+
+
+@pytest.fixture
+def sqlite_storage(sqlite_connection):
+    return SqliteStorage(sqlite_connection)
+
+
+@pytest.fixture
+def two_snapshots(sqlite_storage, report_results):
+    sqlite_storage.save(report_results)
+    later_results = deepcopy(report_results)
+    later_results["generated_at"] = "2026-09-21 13:00:00"
+    later_results["coins"][0]["symbol"] = "btc"
+    later_results["coins"][0]["price"] = 125.0
+    later_results["coins"][1]["price"] = 70.0
+    sqlite_storage.save(later_results)
+    return sqlite_storage
 
 
 def test_base_storage_cannot_be_instantiated():
@@ -41,3 +59,192 @@ def test_json_storage_saves_complete_results_without_mutating_input(
     assert saved_results["highest_volume"] == report_results["highest_volume"]
     assert "Биткоин" in report_text
     assert report_results == original_results
+
+
+def test_sqlite_storage_creates_schema_and_enforces_foreign_key(
+    sqlite_storage, sqlite_connection
+):
+    assert isinstance(sqlite_storage, BaseStorage)
+    tables = {
+        row[0]
+        for row in sqlite_connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = ?", ("table",)
+        )
+    }
+    assert {"snapshots", "coin_prices"} <= tables
+    assert sqlite_connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    foreign_keys = sqlite_connection.execute(
+        "PRAGMA foreign_key_list(coin_prices)"
+    ).fetchall()
+    assert any(row[2] == "snapshots" and row[3] == "snapshot_id" for row in foreign_keys)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        with sqlite_connection:
+            sqlite_connection.execute(
+                """
+                INSERT INTO coin_prices (
+                    snapshot_id, name, symbol, price,
+                    change_24h, total_volume, market_cap
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (999, "Orphan", "ORPHAN", 1, 1, 1, 1),
+            )
+
+
+def test_sqlite_save_stores_all_coins_and_appends_snapshots(
+    sqlite_storage, sqlite_connection, report_results
+):
+    original = deepcopy(report_results)
+    sqlite_storage.save(report_results)
+
+    snapshots = sqlite_storage.list_snapshots()
+    assert len(snapshots) == 1
+    assert snapshots[0]["created_at"] == report_results["generated_at"]
+    first_id = snapshots[0]["id"]
+    rows = sqlite_connection.execute(
+        """
+        SELECT snapshot_id, name, symbol, price, change_24h,
+               total_volume, market_cap
+        FROM coin_prices WHERE snapshot_id = ? ORDER BY symbol
+        """,
+        (first_id,),
+    ).fetchall()
+    assert rows == sorted(
+        (
+            (
+                first_id,
+                coin["name"],
+                coin["symbol"],
+                coin["price"],
+                coin["change_24h"],
+                coin["total_volume"],
+                coin["market_cap"],
+            )
+            for coin in report_results["coins"]
+        ),
+        key=lambda row: row[2],
+    )
+    assert report_results == original
+
+    sqlite_storage.save(report_results)
+
+    snapshots = sqlite_storage.list_snapshots()
+    assert len(snapshots) == 2
+    assert snapshots[0]["id"] == first_id
+    assert snapshots[1]["id"] != first_id
+    assert sqlite_connection.execute(
+        "SELECT COUNT(*) FROM coin_prices WHERE snapshot_id = ?", (first_id,)
+    ).fetchone()[0] == len(report_results["coins"])
+    assert sqlite_connection.execute(
+        "SELECT COUNT(*) FROM coin_prices WHERE snapshot_id = ?",
+        (snapshots[1]["id"],),
+    ).fetchone()[0] == len(report_results["coins"])
+
+
+def test_sqlite_save_rolls_back_snapshot_if_coin_insert_fails(
+    sqlite_storage, report_results
+):
+    invalid_results = deepcopy(report_results)
+    del invalid_results["coins"][1]["price"]
+
+    with pytest.raises(KeyError, match="price"):
+        sqlite_storage.save(invalid_results)
+
+    assert sqlite_storage.list_snapshots() == []
+    assert sqlite_storage.connection.execute(
+        "SELECT COUNT(*) FROM coin_prices"
+    ).fetchone()[0] == 0
+
+
+def test_sqlite_save_keeps_distinct_coins_with_same_symbol(
+    sqlite_storage, report_results
+):
+    results = deepcopy(report_results)
+    results["coins"].append(
+        {**results["coins"][0], "name": "Другой Биткоин"}
+    )
+
+    sqlite_storage.save(results)
+
+    assert sqlite_storage.connection.execute(
+        "SELECT COUNT(*) FROM coin_prices WHERE symbol = ?", ("BTC",)
+    ).fetchone()[0] == 2
+
+
+def test_price_history_joins_snapshots_in_time_order(two_snapshots):
+    first, second = two_snapshots.list_snapshots()
+
+    assert two_snapshots.price_history("BTC") == [
+        {
+            "snapshot_id": first["id"],
+            "created_at": first["created_at"],
+            "symbol": "BTC",
+            "price": 100.0,
+        },
+        {
+            "snapshot_id": second["id"],
+            "created_at": second["created_at"],
+            "symbol": "btc",
+            "price": 125.0,
+        },
+    ]
+    assert two_snapshots.price_history("UNKNOWN") == []
+
+
+def test_compare_snapshots_uses_matching_symbols_and_sql_price_difference(
+    two_snapshots,
+):
+    first, second = two_snapshots.list_snapshots()
+
+    comparison = two_snapshots.compare_snapshots(first["id"], second["id"])
+
+    assert len(comparison) == 4
+    assert {row["symbol"] for row in comparison} == {"BTC", "ETH", "SOL", "DOGE"}
+    assert next(row for row in comparison if row["symbol"] == "BTC") == {
+        "name": "Биткоин",
+        "symbol": "BTC",
+        "first_price": 100.0,
+        "second_price": 125.0,
+        "price_change": 25.0,
+    }
+    assert next(row for row in comparison if row["symbol"] == "ETH")[
+        "price_change"
+    ] == -10.0
+
+
+def test_top_changes_use_latest_snapshot_and_default_limit(
+    sqlite_storage, report_results
+):
+    first_results = deepcopy(report_results)
+    first_results["coins"][0]["change_24h"] = 100
+    sqlite_storage.save(first_results)
+
+    latest_results = deepcopy(report_results)
+    latest_results["generated_at"] = "2026-09-21 13:00:00"
+    latest_results["coins"].extend(
+        [
+            {
+                **report_results["coins"][0],
+                "name": "Alpha",
+                "symbol": "ALPHA",
+                "change_24h": 11,
+            },
+            {
+                **report_results["coins"][0],
+                "name": "Omega",
+                "symbol": "OMEGA",
+                "change_24h": -9,
+            },
+        ]
+    )
+    sqlite_storage.save(latest_results)
+
+    assert [row["symbol"] for row in sqlite_storage.top_gainers()] == [
+        "ALPHA", "BTC", "SOL", "ETH", "DOGE"
+    ]
+    assert [row["symbol"] for row in sqlite_storage.top_losers()] == [
+        "OMEGA", "DOGE", "ETH", "SOL", "BTC"
+    ]
+    assert [row["symbol"] for row in sqlite_storage.top_gainers(2)] == [
+        "ALPHA", "BTC"
+    ]

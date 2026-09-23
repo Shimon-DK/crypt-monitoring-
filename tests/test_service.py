@@ -30,6 +30,7 @@ def test_service_returns_complete_results(assets, service_dependencies):
             "change_24h": asset.change_24h,
             "total_volume": asset.total_volume,
             "market_cap": asset.market_cap,
+            "price": asset.price,
         }
         for asset in assets
     ]

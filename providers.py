@@ -53,6 +53,7 @@ class CoinGeckoProvider(CryptoDataSource):
                 change_24h=coin["price_change_percentage_24h"],
                 total_volume=coin["total_volume"],
                 market_cap=coin["market_cap"],
+                price=coin["current_price"],
             )
             for coin in coins
             if coin["price_change_percentage_24h"] is not None
@@ -95,6 +96,7 @@ class CoinMarketCapProvider(CryptoDataSource):
                 change_24h=coin["quote"]["USD"]["percent_change_24h"],
                 total_volume=coin["quote"]["USD"]["volume_24h"],
                 market_cap=coin["quote"]["USD"]["market_cap"],
+                price=coin["quote"]["USD"]["price"],
             )
             for coin in coins
             if coin["quote"]["USD"]["percent_change_24h"] is not None

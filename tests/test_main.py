@@ -2,10 +2,8 @@ import importlib
 import sys
 from unittest.mock import Mock, patch
 
-import pytest
-
 from settings import StorageType, settings
-from storage import BaseStorage, JsonStorage
+from storage import BaseStorage, JsonStorage, SqliteStorage
 from storage_factory import create_storage
 
 
@@ -16,9 +14,15 @@ def test_create_storage_returns_json_storage():
     assert storage.file_path == "crypto_snapshots.json"
 
 
-def test_create_storage_rejects_sqlite_until_implementation_exists():
-    with pytest.raises(NotImplementedError, match="SQLite storage"):
-        create_storage(StorageType.SQLITE)
+def test_create_storage_returns_persistent_sqlite_storage(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    storage = create_storage(StorageType.SQLITE)
+    try:
+        assert isinstance(storage, SqliteStorage)
+        assert (tmp_path / "crypto_snapshots.db").is_file()
+    finally:
+        storage.connection.close()
 
 
 def test_main_uses_configured_storage_factory():

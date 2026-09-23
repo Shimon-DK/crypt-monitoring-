@@ -30,4 +30,17 @@ def test_settings_rejects_invalid_storage(monkeypatch):
     monkeypatch.setenv("STORAGE", "unknown")
 
     with pytest.raises(ValueError, match="unknown"):
-        Settings()
+        Settings().storage
+
+
+def test_settings_reads_both_environment_values_after_import(monkeypatch):
+    settings = Settings()
+    monkeypatch.setenv("STORAGE", "json")
+    monkeypatch.setenv("COINMARKETCAP_API_KEY", "first")
+    assert settings.storage is StorageType.JSON
+    assert settings.coinmarketcap_api_key == "first"
+
+    monkeypatch.setenv("STORAGE", "sqlite")
+    monkeypatch.setenv("COINMARKETCAP_API_KEY", "second")
+    assert settings.storage is StorageType.SQLITE
+    assert settings.coinmarketcap_api_key == "second"

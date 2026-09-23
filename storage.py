@@ -30,6 +30,7 @@ class JsonStorage(BaseStorage):
 class SqliteStorage(BaseStorage):
     def __init__(self, connection: sqlite3.Connection):
         self.connection = connection
+        self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys = ON")
         if self.connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
             raise RuntimeError("SQLite foreign keys не удалось включить")
@@ -57,6 +58,15 @@ class SqliteStorage(BaseStorage):
                 )
                 """
             )
+            self.connection.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS coin_prices_snapshot_symbol_unique
+                ON coin_prices (snapshot_id, symbol COLLATE NOCASE)
+                """
+            )
+
+    def close(self) -> None:
+        self.connection.close()
 
     def save(self, results: dict) -> None:
         with self.connection:
@@ -87,8 +97,7 @@ class SqliteStorage(BaseStorage):
 
     def _fetch_all(self, query: str, parameters: tuple = ()) -> list[dict]:
         cursor = self.connection.execute(query, parameters)
-        columns = [column[0] for column in cursor.description]
-        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+        return [dict(row) for row in cursor.fetchall()]
 
     def list_snapshots(self) -> list[dict]:
         return self._fetch_all(
@@ -111,39 +120,47 @@ class SqliteStorage(BaseStorage):
     def compare_snapshots(self, first_id: int, second_id: int) -> list[dict]:
         return self._fetch_all(
             """
-            SELECT first.name, first.symbol,
+            WITH first AS (
+                SELECT * FROM coin_prices WHERE snapshot_id = ?
+            ), second AS (
+                SELECT * FROM coin_prices WHERE snapshot_id = ?
+            )
+            SELECT first.name AS name, first.symbol AS symbol,
                    first.price AS first_price,
                    second.price AS second_price,
                    second.price - first.price AS price_change
-            FROM coin_prices AS first
-            JOIN coin_prices AS second
+            FROM first
+            LEFT JOIN second
               ON first.symbol = second.symbol COLLATE NOCASE
-            WHERE first.snapshot_id = ? AND second.snapshot_id = ?
-            ORDER BY first.symbol
+            UNION ALL
+            SELECT second.name, second.symbol,
+                   NULL AS first_price,
+                   second.price AS second_price,
+                   NULL AS price_change
+            FROM second
+            LEFT JOIN first ON first.symbol = second.symbol COLLATE NOCASE
+            WHERE first.id IS NULL
+            ORDER BY symbol
             """,
             (first_id, second_id),
         )
 
-    def top_gainers(self, limit: int = 5) -> list[dict]:
+    def _top_changes(self, limit: int, direction: str) -> list[dict]:
+        directions = {"gainers": "DESC", "losers": "ASC"}
+        order = directions[direction]
         return self._fetch_all(
-            """
+            f"""
             SELECT name, symbol, change_24h
             FROM coin_prices
             WHERE snapshot_id = (SELECT MAX(id) FROM snapshots)
-            ORDER BY change_24h DESC, symbol
+            ORDER BY change_24h {order}, symbol
             LIMIT ?
             """,
             (limit,),
         )
 
+    def top_gainers(self, limit: int = 5) -> list[dict]:
+        return self._top_changes(limit, "gainers")
+
     def top_losers(self, limit: int = 5) -> list[dict]:
-        return self._fetch_all(
-            """
-            SELECT name, symbol, change_24h
-            FROM coin_prices
-            WHERE snapshot_id = (SELECT MAX(id) FROM snapshots)
-            ORDER BY change_24h ASC, symbol
-            LIMIT ?
-            """,
-            (limit,),
-        )
+        return self._top_changes(limit, "losers")

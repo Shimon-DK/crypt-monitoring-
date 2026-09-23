@@ -12,11 +12,12 @@ class StorageType(Enum):
 
 
 class Settings:
-    def __init__(self):
-        self.storage = StorageType(os.getenv("STORAGE", "json"))
+    @property
+    def storage(self) -> StorageType:
+        return StorageType(os.getenv("STORAGE", "json"))
 
     @property
-    def coinmarketcap_api_key(self):
+    def coinmarketcap_api_key(self) -> str | None:
         return os.getenv("COINMARKETCAP_API_KEY")
 
 

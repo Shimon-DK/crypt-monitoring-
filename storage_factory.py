@@ -9,6 +9,11 @@ def create_storage(storage_type: StorageType) -> BaseStorage:
         return JsonStorage("crypto_snapshots.json")
 
     if storage_type is StorageType.SQLITE:
-        return SqliteStorage(sqlite3.connect("crypto_snapshots.db"))
+        connection = sqlite3.connect("crypto_snapshots.db")
+        try:
+            return SqliteStorage(connection)
+        except Exception:
+            connection.close()
+            raise
 
     raise ValueError(f"Неподдерживаемый тип storage: {storage_type}")

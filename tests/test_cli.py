@@ -339,6 +339,38 @@ def test_compare_snapshots_shows_sql_comparison_without_fetching_api(
     deps.service_class.assert_not_called()
 
 
+def test_compare_snapshots_shows_missing_prices_without_crashing(
+    runner, sqlite_cli_dependencies, report_results
+):
+    deps = sqlite_cli_dependencies
+    first = {
+        **report_results,
+        "coins": [report_results["coins"][0], report_results["coins"][1]],
+    }
+    second = {
+        **report_results,
+        "generated_at": "2026-09-21 13:00:00",
+        "coins": [
+            {**report_results["coins"][0], "price": 0.0},
+            report_results["coins"][2],
+        ],
+    }
+    deps.storage.save(first)
+    deps.storage.save(second)
+    first_id, second_id = [row["id"] for row in deps.storage.list_snapshots()]
+
+    result = runner.invoke(
+        deps.app, ["compare-snapshots", str(first_id), str(second_id)]
+    )
+
+    assert result.exit_code == 0
+    assert "Биткоин (BTC): 100.0 → 0.0 (-100)" in result.output
+    assert "Ethereum (ETH): 80.0 → нет данных (нет данных)" in result.output
+    assert "Solana (SOL): нет данных → 60.0 (нет данных)" in result.output
+    deps.provider_factory.assert_not_called()
+    deps.service_class.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "command",
     [["list-snapshots"], ["compare-snapshots", "1", "2"]],

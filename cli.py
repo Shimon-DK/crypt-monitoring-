@@ -116,10 +116,25 @@ def create_app(storage: BaseStorage) -> typer.Typer:
     @app.command("compare-snapshots")
     def compare_snapshots(first_id: int, second_id: int):
         for coin in sqlite_storage().compare_snapshots(first_id, second_id):
+            first_price = (
+                "нет данных"
+                if coin["first_price"] is None
+                else str(coin["first_price"])
+            )
+            second_price = (
+                "нет данных"
+                if coin["second_price"] is None
+                else str(coin["second_price"])
+            )
+            change = (
+                "нет данных"
+                if coin["price_change"] is None
+                else f"{coin['price_change']:+g}"
+            )
             typer.echo(
                 f"{coin['name']} ({coin['symbol']}): "
-                f"{coin['first_price']} → {coin['second_price']} "
-                f"({coin['price_change']:+g})"
+                f"{first_price} → {second_price} "
+                f"({change})"
             )
 
     return app

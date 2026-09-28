@@ -1,18 +1,14 @@
 import logging
-import os
 
 import requests
 import typer
-from dotenv import load_dotenv
 from rich.console import Console
 
 from outputs import ConsoleOutput, CsvOutput, JsonOutput
 from providers import CoinGeckoProvider, CoinMarketCapProvider
 from service import CryptoAnalysisService, NoDataForAnalysisError
-
-app = typer.Typer()
-
-load_dotenv()
+from settings import settings
+from storage import BaseStorage, JsonStorage, SqliteStorage
 
 logging.basicConfig(
     filename="app.log",
@@ -27,7 +23,7 @@ def create_coingecko_provider():
 
 
 def create_coinmarketcap_provider():
-    api_key = os.getenv("COINMARKETCAP_API_KEY")
+    api_key = settings.coinmarketcap_api_key
 
     if not api_key:
         raise typer.BadParameter("COINMARKETCAP_API_KEY не найден в .env")
@@ -42,65 +38,103 @@ PROVIDERS = {
 
 
 def create_json_output():
-    return JsonOutput("crypto_report.json")
+    return JsonOutput(JsonStorage("crypto_report.json"))
 
 
 def create_csv_output():
     return CsvOutput("crypto_report.csv")
 
 
-@app.command()
-def run(
-    source: str = typer.Option(
-        "coingecko",
-        "--source",
-        help="Источник данных: coingecko или coinmarketcap",
-    ),
-    output: str = typer.Option(
-        "console",
-        "--output",
-        help="Формат вывода: console, json или csv",
-    ),
-    top: int = typer.Option(
-        3,
-        "--top",
-        min=1,
-        help="Количество лидеров роста и падения",
-    ),
-):
-    if source not in PROVIDERS:
-        raise typer.BadParameter("source должен быть coingecko или coinmarketcap")
+def create_app(storage: BaseStorage) -> typer.Typer:
+    app = typer.Typer()
 
-    console = Console()
-    outputs = {
-        "console": lambda: ConsoleOutput(console),
-        "json": create_json_output,
-        "csv": create_csv_output,
-    }
+    def sqlite_storage() -> SqliteStorage:
+        if not isinstance(storage, SqliteStorage):
+            typer.echo("Эта команда доступна только при STORAGE=sqlite")
+            raise typer.Exit(code=1)
+        return storage
 
-    if output not in outputs:
-        raise typer.BadParameter("output должен быть console, json или csv")
+    @app.callback(invoke_without_command=True)
+    def run(
+        ctx: typer.Context,
+        source: str = typer.Option(
+            "coingecko",
+            "--source",
+            help="Источник данных: coingecko или coinmarketcap",
+        ),
+        output: str = typer.Option(
+            "console",
+            "--output",
+            help="Формат вывода: console, json или csv",
+        ),
+        top: int = typer.Option(
+            3,
+            "--top",
+            min=1,
+            help="Количество лидеров роста и падения",
+        ),
+    ):
+        if ctx.invoked_subcommand is not None:
+            return
 
-    provider = PROVIDERS[source]()
-    formatter = outputs[output]()
+        if source not in PROVIDERS:
+            raise typer.BadParameter("source должен быть coingecko или coinmarketcap")
 
-    service = CryptoAnalysisService(
-        provider=provider,
-        output=formatter,
-    )
+        console = Console()
+        outputs = {
+            "console": lambda: ConsoleOutput(console),
+            "json": create_json_output,
+            "csv": create_csv_output,
+        }
 
-    try:
-        with console.status("[bold green]Получение данных...", spinner="dots"):
-            service.run(top)
-    except NoDataForAnalysisError:
-        logger.error("Источник %s не вернул данные для анализа", source)
-        console.print("[yellow]Источник не вернул данные для анализа.[/yellow]")
-        raise typer.Exit(code=1)
-    except requests.exceptions.RequestException:
-        logger.exception("Не удалось получить данные из источника %s", source)
-        console.print("[red]Не удалось получить данные. Попробуйте позже.[/red]")
-        raise typer.Exit(code=1)
+        if output not in outputs:
+            raise typer.BadParameter("output должен быть console, json или csv")
 
+        provider = PROVIDERS[source]()
+        formatter = outputs[output]()
+        service = CryptoAnalysisService(provider=provider)
 
-if __name__ == "__main__":
-    app()
+        try:
+            with console.status("[bold green]Получение данных...", spinner="dots"):
+                results = service.run(top)
+                storage.save(results)
+                formatter.generate(results, top)
+        except NoDataForAnalysisError:
+            logger.error("Источник %s не вернул данные для анализа", source)
+            console.print("[yellow]Источник не вернул данные для анализа.[/yellow]")
+            raise typer.Exit(code=1)
+        except requests.exceptions.RequestException:
+            logger.exception("Не удалось получить данные из источника %s", source)
+            console.print("[red]Не удалось получить данные. Попробуйте позже.[/red]")
+            raise typer.Exit(code=1)
+
+    @app.command("list-snapshots")
+    def list_snapshots():
+        for snapshot in sqlite_storage().list_snapshots():
+            typer.echo(f"{snapshot['id']}  {snapshot['created_at']}")
+
+    @app.command("compare-snapshots")
+    def compare_snapshots(first_id: int, second_id: int):
+        for coin in sqlite_storage().compare_snapshots(first_id, second_id):
+            first_price = (
+                "нет данных"
+                if coin["first_price"] is None
+                else str(coin["first_price"])
+            )
+            second_price = (
+                "нет данных"
+                if coin["second_price"] is None
+                else str(coin["second_price"])
+            )
+            change = (
+                "нет данных"
+                if coin["price_change"] is None
+                else f"{coin['price_change']:+g}"
+            )
+            typer.echo(
+                f"{coin['name']} ({coin['symbol']}): "
+                f"{first_price} → {second_price} "
+                f"({change})"
+            )
+
+    return app

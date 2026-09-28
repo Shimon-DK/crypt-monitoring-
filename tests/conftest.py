@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 
 from collection import CryptoCollection
@@ -13,6 +15,7 @@ def asset_factory():
             "change_24h": 5.5,
             "total_volume": 1_000,
             "market_cap": 10_000,
+            "price": 100.0,
         }
         values.update(overrides)
         return CryptoAsset(**values)
@@ -30,6 +33,7 @@ def assets(asset_factory):
             change_24h=-2.0,
             total_volume=3_000,
             market_cap=8_000,
+            price=80.0,
         ),
         asset_factory(
             name="Solana",
@@ -37,6 +41,7 @@ def assets(asset_factory):
             change_24h=1.25,
             total_volume=2_000,
             market_cap=6_000,
+            price=60.0,
         ),
         asset_factory(
             name="Dogecoin",
@@ -44,6 +49,7 @@ def assets(asset_factory):
             change_24h=-7.5,
             total_volume=500,
             market_cap=1_000,
+            price=10.0,
         ),
     ]
 
@@ -51,6 +57,71 @@ def assets(asset_factory):
 @pytest.fixture
 def collection(assets):
     return CryptoCollection(assets)
+
+
+@pytest.fixture
+def report_results():
+    return {
+        "generated_at": "2026-09-21 12:00:00",
+        "coins": [
+            {
+                "name": "Биткоин",
+                "symbol": "BTC",
+                "change_24h": 5.5,
+                "total_volume": 1_000,
+                "market_cap": 10_000,
+                "price": 100.0,
+            },
+            {
+                "name": "Ethereum",
+                "symbol": "ETH",
+                "change_24h": -2.0,
+                "total_volume": 3_000,
+                "market_cap": 8_000,
+                "price": 80.0,
+            },
+            {
+                "name": "Solana",
+                "symbol": "SOL",
+                "change_24h": 1.25,
+                "total_volume": 2_000,
+                "market_cap": 6_000,
+                "price": 60.0,
+            },
+            {
+                "name": "Dogecoin",
+                "symbol": "DOGE",
+                "change_24h": -7.5,
+                "total_volume": 500,
+                "market_cap": 1_000,
+                "price": 10.0,
+            },
+        ],
+        "total_coins_analyzed": 4,
+        "total_market_cap_usd": 25_000,
+        "top_gainers": [
+            {"name": "Биткоин", "symbol": "BTC", "change_24h": 5.5},
+            {"name": "Solana", "symbol": "SOL", "change_24h": 1.25},
+        ],
+        "top_losers": [
+            {"name": "Dogecoin", "symbol": "DOGE", "change_24h": -7.5},
+            {"name": "Ethereum", "symbol": "ETH", "change_24h": -2.0},
+        ],
+        "highest_volume": {
+            "name": "Ethereum",
+            "symbol": "ETH",
+            "volume_usd": 3_000,
+        },
+    }
+
+
+@pytest.fixture
+def sqlite_connection():
+    connection = sqlite3.connect(":memory:")
+    try:
+        yield connection
+    finally:
+        connection.close()
 
 
 @pytest.fixture
@@ -62,6 +133,7 @@ def coingecko_api_response():
             "price_change_percentage_24h": 4.5,
             "total_volume": 1_000,
             "market_cap": 10_000,
+            "current_price": 100.0,
         },
         {
             "name": "Ethereum",
@@ -69,6 +141,7 @@ def coingecko_api_response():
             "price_change_percentage_24h": -2.0,
             "total_volume": 2_000,
             "market_cap": 8_000,
+            "current_price": 80.0,
         },
         {
             "name": "FreshCoin",
@@ -76,6 +149,7 @@ def coingecko_api_response():
             "price_change_percentage_24h": None,
             "total_volume": 100,
             "market_cap": 500,
+            "current_price": 5.0,
         },
     ]
 
@@ -92,6 +166,7 @@ def coinmarketcap_api_response():
                         "percent_change_24h": 4.5,
                         "volume_24h": 1_000,
                         "market_cap": 10_000,
+                        "price": 100.0,
                     }
                 },
             },
@@ -103,6 +178,7 @@ def coinmarketcap_api_response():
                         "percent_change_24h": -2.0,
                         "volume_24h": 2_000,
                         "market_cap": 8_000,
+                        "price": 80.0,
                     }
                 },
             },
@@ -114,6 +190,7 @@ def coinmarketcap_api_response():
                         "percent_change_24h": None,
                         "volume_24h": 100,
                         "market_cap": 500,
+                        "price": 5.0,
                     }
                 },
             },

@@ -23,8 +23,8 @@ def test_coingecko_get_assets_converts_api_response(coingecko_api_response):
     response.raise_for_status.assert_called_once_with()
     response.json.assert_called_once_with()
     assert assets == [
-        CryptoAsset("Bitcoin", "btc", 4.5, 1_000, 10_000),
-        CryptoAsset("Ethereum", "eth", -2.0, 2_000, 8_000),
+        CryptoAsset("Bitcoin", "btc", 4.5, 1_000, 10_000, 100.0),
+        CryptoAsset("Ethereum", "eth", -2.0, 2_000, 8_000, 80.0),
     ]
     assert all(isinstance(asset, CryptoAsset) for asset in assets)
     assert "fresh" not in {asset.symbol for asset in assets}
@@ -57,8 +57,8 @@ def test_coinmarketcap_get_assets_converts_api_response(
     response.raise_for_status.assert_called_once_with()
     response.json.assert_called_once_with()
     assert assets == [
-        CryptoAsset("Bitcoin", "BTC", 4.5, 1_000, 10_000),
-        CryptoAsset("Ethereum", "ETH", -2.0, 2_000, 8_000),
+        CryptoAsset("Bitcoin", "BTC", 4.5, 1_000, 10_000, 100.0),
+        CryptoAsset("Ethereum", "ETH", -2.0, 2_000, 8_000, 80.0),
     ]
     assert all(isinstance(asset, CryptoAsset) for asset in assets)
     assert "FRESH" not in {asset.symbol for asset in assets}

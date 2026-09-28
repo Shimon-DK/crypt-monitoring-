@@ -1,17 +1,15 @@
 import csv
-import json
 from abc import ABC, abstractmethod
-from datetime import datetime
 
 from rich.console import Console
 from rich.table import Table
 
-from collection import CryptoCollection
+from storage import JsonStorage
 
 
 class ReportOutput(ABC):
     @abstractmethod
-    def generate(self, collection: CryptoCollection, top: int):
+    def generate(self, results: dict, top: int) -> None:
         pass
 
 
@@ -26,27 +24,22 @@ class ConsoleOutput(ReportOutput):
 
         for asset in assets:
             table.add_row(
-                asset.name,
-                f"{asset.change_24h:.2f}%",
+                asset["name"],
+                f'{asset["change_24h"]:.2f}%',
                 style=style,
             )
 
         return table
 
-    def generate(self, collection: CryptoCollection, top: int):
-        gainers = collection.top_gainers(top)
-        losers = collection.top_losers(top)
-        highest_volume = collection.highest_volume()
-        total_market_cap = collection.total_market_cap()
-
+    def generate(self, results: dict, top: int) -> None:
         gainers_table = self._create_change_table(
             f"Топ-{top} лидеров роста",
-            gainers,
+            results["top_gainers"],
             "green",
         )
         losers_table = self._create_change_table(
             f"Топ-{top} лидеров падения",
-            losers,
+            results["top_losers"],
             "red",
         )
 
@@ -56,12 +49,15 @@ class ConsoleOutput(ReportOutput):
 
         summary_table.add_row(
             "Максимальный объём торгов",
-            f"{highest_volume.name} — {highest_volume.total_volume}",
+            (
+                f'{results["highest_volume"]["name"]} — '
+                f'{results["highest_volume"]["volume_usd"]}'
+            ),
         )
 
         summary_table.add_row(
             "Суммарная капитализация",
-            str(total_market_cap),
+            str(results["total_market_cap_usd"]),
         )
 
         self.console.print(gainers_table)
@@ -72,62 +68,18 @@ class ConsoleOutput(ReportOutput):
 
 
 class JsonOutput(ReportOutput):
-    def __init__(self, file_path: str):
-        self.file_path = file_path
+    def __init__(self, storage: JsonStorage):
+        self.storage = storage
 
-    def generate(self, collection: CryptoCollection, top: int):
-        gainers = collection.top_gainers(top)
-        losers = collection.top_losers(top)
-        highest_volume = collection.highest_volume()
-
-        report = {
-            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "total_coins_analyzed": len(collection.assets),
-            "total_market_cap_usd": collection.total_market_cap(),
-            "top_gainers": [
-                {
-                    "name": asset.name,
-                    "symbol": asset.symbol,
-                    "change_24h": asset.change_24h,
-                }
-                for asset in gainers
-            ],
-            "top_losers": [
-                {
-                    "name": asset.name,
-                    "symbol": asset.symbol,
-                    "change_24h": asset.change_24h,
-                }
-                for asset in losers
-            ],
-            "highest_volume": {
-                "name": highest_volume.name,
-                "symbol": highest_volume.symbol,
-                "volume_usd": highest_volume.total_volume,
-            },
-        }
-
-        with open(
-            self.file_path,
-            "w",
-            encoding="utf-8",
-        ) as file:
-            json.dump(
-                report,
-                file,
-                indent=4,
-                ensure_ascii=False,
-            )
+    def generate(self, results: dict, top: int) -> None:
+        self.storage.save(results)
 
 
 class CsvOutput(ReportOutput):
     def __init__(self, file_path: str):
         self.file_path = file_path
 
-    def generate(self, collection: CryptoCollection, top: int):
-        gainers = collection.top_gainers(top)
-        losers = collection.top_losers(top)
-
+    def generate(self, results: dict, top: int) -> None:
         with open(
             self.file_path,
             "w",
@@ -145,22 +97,22 @@ class CsvOutput(ReportOutput):
                 ]
             )
 
-            for asset in gainers:
+            for asset in results["top_gainers"]:
                 writer.writerow(
                     [
                         "gainer",
-                        asset.name,
-                        asset.symbol,
-                        asset.change_24h,
+                        asset["name"],
+                        asset["symbol"],
+                        asset["change_24h"],
                     ]
                 )
 
-            for asset in losers:
+            for asset in results["top_losers"]:
                 writer.writerow(
                     [
                         "loser",
-                        asset.name,
-                        asset.symbol,
-                        asset.change_24h,
+                        asset["name"],
+                        asset["symbol"],
+                        asset["change_24h"],
                     ]
                 )

@@ -16,8 +16,8 @@ class Command(BaseCommand):
         parser.add_argument(
             "--source",
             choices=("coingecko", "cmc"),
-            default="coingecko",
-            help="Market data source (default: coingecko).",
+            default="cmc",
+            help="Market data source (default: cmc).",
         )
 
     def handle(self, *args, **options):

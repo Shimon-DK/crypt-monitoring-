@@ -33,8 +33,8 @@ def api_get(require_postgresql_and_block_http, coingecko_api_response):
 
 @pytest.mark.parametrize(
     ("arguments", "source"),
-    [((), "coingecko"), (("--source", "coingecko"), "coingecko"),
-     (("--source", "cmc"), "cmc")],
+    [((), "cmc"), (("--source", "cmc"), "cmc"),
+     (("--source", "coingecko"), "coingecko")],
 )
 def test_source_selection_and_existing_provider_parsing(
     arguments, source, api_get, coinmarketcap_api_response, monkeypatch
@@ -127,7 +127,7 @@ def test_success_persists_every_coin_with_all_fields_and_outputs_after_commit(
     response = api_get.return_value
     api_get.side_effect = get_outside_transaction
     output = OutputOutsideTransaction()
-    call_command("fetch_snapshot", stdout=output)
+    call_command("fetch_snapshot", "--source", "coingecko", stdout=output)
 
     snapshot = Snapshot.objects.get()
     assert requested_top == [3]
@@ -161,8 +161,8 @@ def test_success_persists_every_coin_with_all_fields_and_outputs_after_commit(
 
 
 def test_second_run_creates_an_independent_snapshot(api_get):
-    call_command("fetch_snapshot", stdout=StringIO())
-    call_command("fetch_snapshot", stdout=StringIO())
+    call_command("fetch_snapshot", "--source", "coingecko", stdout=StringIO())
+    call_command("fetch_snapshot", "--source", "coingecko", stdout=StringIO())
 
     snapshots = list(Snapshot.objects.order_by("id"))
     assert len(snapshots) == 2
@@ -179,7 +179,7 @@ def test_provider_failure_creates_no_snapshot_or_success_output(
     output = StringIO()
 
     with pytest.raises(CommandError, match="Не удалось получить данные"):
-        call_command("fetch_snapshot", stdout=output)
+        call_command("fetch_snapshot", "--source", "coingecko", stdout=output)
 
     assert api_get.call_count == 3
     assert not Snapshot.objects.exists()
@@ -192,7 +192,7 @@ def test_empty_analysis_creates_no_snapshot_or_success_output(api_get):
     output = StringIO()
 
     with pytest.raises(CommandError, match="Провайдер не вернул монеты"):
-        call_command("fetch_snapshot", stdout=output)
+        call_command("fetch_snapshot", "--source", "coingecko", stdout=output)
 
     assert not Snapshot.objects.exists()
     assert not CoinPrice.objects.exists()
@@ -212,7 +212,7 @@ def test_database_failure_after_coin_insert_rolls_back_entire_snapshot(
     output = StringIO()
 
     with pytest.raises(CommandError, match="Не удалось сохранить снимок рынка"):
-        call_command("fetch_snapshot", stdout=output)
+        call_command("fetch_snapshot", "--source", "coingecko", stdout=output)
 
     assert not Snapshot.objects.exists()
     assert not CoinPrice.objects.exists()
@@ -226,7 +226,7 @@ def test_duplicate_symbol_with_different_case_rolls_back_all_rows(api_get):
     output = StringIO()
 
     with pytest.raises(CommandError, match="Не удалось сохранить снимок рынка"):
-        call_command("fetch_snapshot", stdout=output)
+        call_command("fetch_snapshot", "--source", "coingecko", stdout=output)
 
     assert not Snapshot.objects.exists()
     assert not CoinPrice.objects.exists()
@@ -239,7 +239,7 @@ def test_overlong_coin_field_rolls_back_snapshot(api_get, field, length):
     output = StringIO()
 
     with pytest.raises(CommandError, match="Не удалось сохранить снимок рынка"):
-        call_command("fetch_snapshot", stdout=output)
+        call_command("fetch_snapshot", "--source", "coingecko", stdout=output)
 
     assert not Snapshot.objects.exists()
     assert not CoinPrice.objects.exists()

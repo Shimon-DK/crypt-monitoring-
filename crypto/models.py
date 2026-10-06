@@ -1,0 +1,48 @@
+from django.db import models
+from django.db.models.functions import Lower
+from django.utils import timezone
+
+
+class Snapshot(models.Model):
+    created_at = models.DateTimeField(default=timezone.now)
+
+    def __str__(self):
+        return f"Snapshot {self.pk}"
+
+
+class CoinPrice(models.Model):
+    snapshot = models.ForeignKey(
+        Snapshot,
+        related_name="prices",
+        on_delete=models.CASCADE,
+    )
+    name = models.CharField(max_length=100)
+    symbol = models.CharField(max_length=20)
+    price = models.FloatField()
+    change_24h = models.FloatField()
+    total_volume = models.FloatField()
+    market_cap = models.FloatField()
+
+    def __str__(self):
+        return self.symbol
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                models.F("snapshot"),
+                Lower("symbol"),
+                name="crypto_coinprice_snapshot_symbol_ci_uniq",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(price__gte=0),
+                name="crypto_coinprice_price_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(total_volume__gte=0),
+                name="crypto_coinprice_total_volume_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(market_cap__gte=0),
+                name="crypto_coinprice_market_cap_nonnegative",
+            ),
+        ]

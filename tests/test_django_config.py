@@ -1,0 +1,145 @@
+import runpy
+import secrets
+import sys
+from importlib import import_module
+from pathlib import Path
+
+import pytest
+from django.apps import apps
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
+from django.core.handlers.asgi import ASGIHandler
+from django.core.handlers.wsgi import WSGIHandler
+from django.db import connection
+from django.urls import resolve, reverse
+
+
+SETTINGS_FILE = Path(__file__).resolve().parents[1] / "config" / "settings.py"
+REQUIRED_VARIABLES = (
+    "POSTGRES_DB",
+    "POSTGRES_USER",
+    "POSTGRES_PASSWORD",
+    "POSTGRES_HOST",
+    "POSTGRES_PORT",
+    "DJANGO_SECRET_KEY",
+    "DJANGO_DEBUG",
+)
+
+
+@pytest.fixture
+def settings_environment(monkeypatch):
+    values = {
+        "POSTGRES_DB": "config_test",
+        "POSTGRES_USER": "config_test_user",
+        "POSTGRES_PASSWORD": secrets.token_urlsafe(32),
+        "POSTGRES_HOST": "localhost",
+        "POSTGRES_PORT": "5432",
+        "DJANGO_SECRET_KEY": secrets.token_urlsafe(64),
+        "DJANGO_DEBUG": "False",
+    }
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
+    return values
+
+
+def test_postgresql_environment_mapping(settings_environment):
+    configured = runpy.run_path(str(SETTINGS_FILE))
+    database = configured["DATABASES"]["default"]
+
+    assert database["ENGINE"] == "django.db.backends.postgresql"
+    for key, variable in (
+        ("NAME", "POSTGRES_DB"),
+        ("USER", "POSTGRES_USER"),
+        ("PASSWORD", "POSTGRES_PASSWORD"),
+        ("HOST", "POSTGRES_HOST"),
+        ("PORT", "POSTGRES_PORT"),
+    ):
+        # Boolean comparisons keep generated credentials out of assertion output.
+        assert bool(database[key] == settings_environment[variable])
+    assert bool(configured["SECRET_KEY"] == settings_environment["DJANGO_SECRET_KEY"])
+
+
+@pytest.mark.parametrize("name", REQUIRED_VARIABLES)
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_missing_configuration_fails_without_fallback(
+    settings_environment, monkeypatch, name, value
+):
+    if value is None:
+        monkeypatch.delenv(name)
+    else:
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ImproperlyConfigured, match=name):
+        runpy.run_path(str(SETTINGS_FILE))
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("True", True), ("False", False), ("FALSE", False)]
+)
+def test_debug_parses_explicit_boolean(
+    settings_environment, monkeypatch, value, expected
+):
+    monkeypatch.setenv("DJANGO_DEBUG", value)
+
+    configured = runpy.run_path(str(SETTINGS_FILE))
+
+    assert configured["DEBUG"] is expected
+
+
+def test_debug_rejects_invalid_value(settings_environment, monkeypatch):
+    monkeypatch.setenv("DJANGO_DEBUG", "invalid")
+
+    with pytest.raises(ImproperlyConfigured, match="DJANGO_DEBUG must be True or False"):
+        runpy.run_path(str(SETTINGS_FILE))
+
+
+def test_dotenv_loading_is_independent_of_cwd_and_legacy_settings(tmp_path, monkeypatch):
+    project_root = tmp_path / "project"
+    config_dir = project_root / "config"
+    config_dir.mkdir(parents=True)
+    settings_file = config_dir / "settings.py"
+    settings_file.write_bytes(SETTINGS_FILE.read_bytes())
+    values = {name: secrets.token_urlsafe(32) for name in REQUIRED_VARIABLES}
+    values.update(
+        POSTGRES_HOST="localhost", POSTGRES_PORT="5432", DJANGO_DEBUG="False"
+    )
+    (project_root / ".env").write_text(
+        "\n".join(f"{name}={value}" for name, value in values.items()), encoding="utf-8"
+    )
+    for name in REQUIRED_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("POSTGRES_DB", "environment_takes_precedence")
+    # Block imports even if the legacy settings module was already cached.
+    monkeypatch.setitem(sys.modules, "settings", None)
+    monkeypatch.chdir(tmp_path)
+
+    configured = runpy.run_path(str(settings_file))
+
+    assert configured["BASE_DIR"] == project_root
+    database = configured["DATABASES"]["default"]
+    assert database["NAME"] == "environment_takes_precedence"
+    assert bool(database["PASSWORD"] == values["POSTGRES_PASSWORD"])
+    assert bool(configured["SECRET_KEY"] == values["DJANGO_SECRET_KEY"])
+    assert configured["DEBUG"] is False
+
+
+def test_pytest_uses_django_app_and_postgresql_settings():
+    assert settings.SETTINGS_MODULE == "config.settings"
+    assert apps.get_app_config("crypto").name == "crypto"
+    assert connection.vendor == "postgresql"
+    assert settings.USE_TZ is True
+    assert settings.TIME_ZONE == "UTC"
+
+
+def test_admin_route_resolves():
+    assert reverse("admin:index") == "/admin/"
+    assert resolve("/admin/").view_name == "admin:index"
+
+
+@pytest.mark.parametrize(
+    ("module_name", "handler"),
+    [("config.asgi", ASGIHandler), ("config.wsgi", WSGIHandler)],
+)
+def test_django_server_entry_points_load(module_name, handler):
+    assert isinstance(import_module(module_name).application, handler)

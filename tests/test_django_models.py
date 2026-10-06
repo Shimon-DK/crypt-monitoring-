@@ -28,6 +28,20 @@ def coin_values(snapshot_obj, **overrides):
     return values
 
 
+@pytest.mark.parametrize("snapshot_id", [1, 42])
+def test_snapshot_str_includes_id(snapshot_id):
+    snapshot = Snapshot(id=snapshot_id)
+
+    assert str(snapshot) == f"Snapshot {snapshot_id}"
+
+
+@pytest.mark.parametrize("symbol", ["BTC", "ETH", "bTc"])
+def test_coin_price_str_returns_symbol(symbol):
+    coin = CoinPrice(name="Bitcoin", symbol=symbol)
+
+    assert str(coin) == symbol
+
+
 @pytest.mark.parametrize(
     ("field_name", "expected_max_length"),
     [("name", 100), ("symbol", 20)],

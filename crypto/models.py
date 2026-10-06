@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from django.db.models.functions import Lower
 from django.utils import timezone
@@ -44,5 +45,22 @@ class CoinPrice(models.Model):
             models.CheckConstraint(
                 condition=models.Q(market_cap__gte=0),
                 name="crypto_coinprice_market_cap_nonnegative",
+            ),
+        ]
+
+
+class WatchlistItem(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="watchlist_items",
+    )
+    symbol = models.CharField(max_length=20)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "symbol"],
+                name="crypto_watchlistitem_user_symbol_uniq",
             ),
         ]

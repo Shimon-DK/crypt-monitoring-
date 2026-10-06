@@ -12,6 +12,8 @@ from django.core.handlers.asgi import ASGIHandler
 from django.core.handlers.wsgi import WSGIHandler
 from django.db import connection
 from django.urls import resolve, reverse
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.settings import api_settings
 
 
 SETTINGS_FILE = Path(__file__).resolve().parents[1] / "config" / "settings.py"
@@ -135,6 +137,17 @@ def test_pytest_uses_django_app_and_postgresql_settings():
 def test_admin_route_resolves():
     assert reverse("admin:index") == "/admin/"
     assert resolve("/admin/").view_name == "admin:index"
+
+
+def test_rest_framework_is_installed_and_registered():
+    assert "rest_framework" in settings.INSTALLED_APPS
+    assert apps.get_app_config("rest_framework").module.__name__ == "rest_framework"
+
+
+def test_global_drf_pagination_uses_twenty_items_per_page():
+    assert api_settings.DEFAULT_PAGINATION_CLASS is PageNumberPagination
+    assert api_settings.PAGE_SIZE == 20
+    assert api_settings.DEFAULT_PAGINATION_CLASS().page_size == 20
 
 
 @pytest.mark.parametrize(

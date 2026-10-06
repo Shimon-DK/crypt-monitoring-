@@ -25,6 +25,7 @@ REQUIRED_VARIABLES = (
     "POSTGRES_PORT",
     "DJANGO_SECRET_KEY",
     "DJANGO_DEBUG",
+    "EXCHANGE_PROVIDER",
 )
 
 
@@ -38,6 +39,7 @@ def settings_environment(monkeypatch):
         "POSTGRES_PORT": "5432",
         "DJANGO_SECRET_KEY": secrets.token_urlsafe(64),
         "DJANGO_DEBUG": "False",
+        "EXCHANGE_PROVIDER": "coingecko",
     }
     for name, value in values.items():
         monkeypatch.setenv(name, value)
@@ -104,7 +106,8 @@ def test_dotenv_loading_is_independent_of_cwd_and_legacy_settings(tmp_path, monk
     settings_file.write_bytes(SETTINGS_FILE.read_bytes())
     values = {name: secrets.token_urlsafe(32) for name in REQUIRED_VARIABLES}
     values.update(
-        POSTGRES_HOST="localhost", POSTGRES_PORT="5432", DJANGO_DEBUG="False"
+        POSTGRES_HOST="localhost", POSTGRES_PORT="5432", DJANGO_DEBUG="False",
+        EXCHANGE_PROVIDER="coingecko",
     )
     (project_root / ".env").write_text(
         "\n".join(f"{name}={value}" for name, value in values.items()), encoding="utf-8"
@@ -156,3 +159,39 @@ def test_global_drf_pagination_uses_twenty_items_per_page():
 )
 def test_django_server_entry_points_load(module_name, handler):
     assert isinstance(import_module(module_name).application, handler)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("coingecko", "coingecko"), ("coinmarketcap", "coinmarketcap"),
+        ("cmc", "coinmarketcap"), (" CoinMarketCap ", "coinmarketcap"),
+    ],
+)
+def test_exchange_provider_is_loaded_from_environment(
+    settings_environment, monkeypatch, value, expected
+):
+    monkeypatch.setenv("EXCHANGE_PROVIDER", value)
+
+    configured = runpy.run_path(str(SETTINGS_FILE))
+
+    assert configured["EXCHANGE_PROVIDER"] == expected
+
+
+def test_unknown_exchange_provider_has_no_fallback(settings_environment, monkeypatch):
+    monkeypatch.setenv("EXCHANGE_PROVIDER", "unknown")
+
+    with pytest.raises(ImproperlyConfigured, match="EXCHANGE_PROVIDER"):
+        runpy.run_path(str(SETTINGS_FILE))
+
+
+def test_provider_credentials_are_loaded_into_django_settings(
+    settings_environment, monkeypatch
+):
+    monkeypatch.setenv("COINMARKETCAP_API_KEY", "test-cmc-key")
+    monkeypatch.setenv("COINGECKO_API_KEY", "test-demo-key")
+
+    configured = runpy.run_path(str(SETTINGS_FILE))
+
+    assert configured["COINMARKETCAP_API_KEY"] == "test-cmc-key"
+    assert configured["COINGECKO_API_KEY"] == "test-demo-key"

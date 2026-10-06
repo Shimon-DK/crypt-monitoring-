@@ -5,6 +5,8 @@ from pathlib import Path
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
+from provider_factory import normalize_provider_name
+
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env", override=False)
@@ -23,6 +25,15 @@ if debug_value not in {"true", "false"}:
     raise ImproperlyConfigured("DJANGO_DEBUG must be True or False.")
 DEBUG = debug_value == "true"
 ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
+
+try:
+    EXCHANGE_PROVIDER = normalize_provider_name(required_env("EXCHANGE_PROVIDER"))
+except ValueError as exc:
+    raise ImproperlyConfigured(
+        "EXCHANGE_PROVIDER must be coingecko or coinmarketcap (alias: cmc)."
+    ) from exc
+COINMARKETCAP_API_KEY = os.environ.get("COINMARKETCAP_API_KEY")
+COINGECKO_API_KEY = os.environ.get("COINGECKO_API_KEY")
 
 INSTALLED_APPS = [
     "django.contrib.admin",

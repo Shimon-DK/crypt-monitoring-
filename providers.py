@@ -24,13 +24,55 @@ def retry(attempts=3, delay=2, exceptions=(requests.exceptions.RequestException,
     return decorator
 
 
+class ProviderUnavailableError(Exception):
+    pass
+
+
+@retry()
+def _request_catalog(url, **kwargs):
+    response = requests.get(url, timeout=10, **kwargs)
+    try:
+        response.raise_for_status()
+        return response.json()
+    finally:
+        response.close()
+
+
+def _load_catalog(url, **kwargs):
+    try:
+        return _request_catalog(url, **kwargs)
+    except (requests.exceptions.RequestException, ValueError) as exc:
+        raise ProviderUnavailableError("Не удалось получить каталог монет") from exc
+
+
+def _catalog_contains_symbol(coins, symbol):
+    if not isinstance(coins, list):
+        raise ProviderUnavailableError("Некорректный каталог монет")
+    found = False
+    for coin in coins:
+        if not isinstance(coin, dict):
+            raise ProviderUnavailableError("Некорректная запись каталога монет")
+        coin_symbol = coin.get("symbol")
+        if not isinstance(coin_symbol, str) or not coin_symbol.strip():
+            raise ProviderUnavailableError("Некорректный symbol в каталоге монет")
+        # Проверяем всю страницу: совпадение не должно скрыть повреждённые записи.
+        if coin_symbol.strip().upper() == symbol:
+            found = True
+    return found
+
+
 class CryptoDataSource(ABC):
     @abstractmethod
     def get_assets(self) -> list[CryptoAsset]:
         pass
 
+    @abstractmethod
+    def symbol_exists(self, symbol: str) -> bool:
+        pass
+
 
 class CoinGeckoProvider(CryptoDataSource):
+    CATALOG_URL = "https://api.coingecko.com/api/v3/coins/list"
     URL = (
         "https://api.coingecko.com/api/v3/coins/markets"
         "?vs_currency=usd"
@@ -38,6 +80,14 @@ class CoinGeckoProvider(CryptoDataSource):
         "&per_page=50"
         "&page=1"
     )
+
+    def __init__(self, api_key: str | None = None):
+        self.api_key = api_key
+
+    def symbol_exists(self, symbol: str) -> bool:
+        headers = {"x-cg-demo-api-key": self.api_key} if self.api_key else {}
+        coins = _load_catalog(self.CATALOG_URL, headers=headers)
+        return _catalog_contains_symbol(coins, symbol.strip().upper())
 
     @retry()
     def get_assets(self) -> list[CryptoAsset]:
@@ -62,9 +112,41 @@ class CoinGeckoProvider(CryptoDataSource):
 
 class CoinMarketCapProvider(CryptoDataSource):
     URL = "https://pro-api.coinmarketcap.com/v1/cryptocurrency/listings/latest"
+    CATALOG_URL = "https://pro-api.coinmarketcap.com/v1/cryptocurrency/map"
+    CATALOG_PAGE_SIZE = 5000
 
     def __init__(self, api_key: str):
         self.api_key = api_key
+
+    def symbol_exists(self, symbol: str) -> bool:
+        symbol = symbol.strip().upper()
+        start = 1
+        while True:
+            payload = _load_catalog(
+                self.CATALOG_URL,
+                headers={"X-CMC_PRO_API_KEY": self.api_key},
+                params={
+                    "start": start,
+                    "limit": self.CATALOG_PAGE_SIZE,
+                    "listing_status": "active",
+                    "sort": "id",
+                },
+            )
+            if not isinstance(payload, dict):
+                raise ProviderUnavailableError("Некорректный ответ CoinMarketCap")
+            status = payload.get("status")
+            if (
+                not isinstance(status, dict)
+                or type(status.get("error_code")) is not int
+                or status["error_code"] != 0
+            ):
+                raise ProviderUnavailableError("Ошибка API CoinMarketCap")
+            coins = payload.get("data")
+            if _catalog_contains_symbol(coins, symbol):
+                return True
+            if len(coins) < self.CATALOG_PAGE_SIZE:
+                return False
+            start += len(coins)
 
     @retry()
     def get_assets(self) -> list[CryptoAsset]:

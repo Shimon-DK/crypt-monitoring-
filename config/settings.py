@@ -8,7 +8,6 @@ from dotenv import load_dotenv
 
 from provider_factory import normalize_provider_name
 
-
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env", override=False)
 

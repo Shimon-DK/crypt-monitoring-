@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.mixins import ListModelMixin
@@ -51,7 +53,9 @@ class WatchlistViewSet(ListModelMixin, GenericViewSet):
     lookup_value_regex = "[0-9]+"
     serializer_class = WatchlistItemSerializer
 
-    error_responses = {
+    error_responses: ClassVar[
+        dict[type[Exception], tuple[str, int]]
+    ] = {
         services.InvalidSymbolError: ("invalid_symbol", status.HTTP_400_BAD_REQUEST),
         services.UnknownSymbolError: ("unknown_symbol", status.HTTP_400_BAD_REQUEST),
         services.DuplicateWatchlistItemError: (

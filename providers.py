@@ -7,7 +7,7 @@ import requests
 from models import CryptoAsset
 
 
-def retry(attempts=3, delay=2, exceptions=(requests.exceptions.RequestException,)):
+def retry(attempts=3, delay: float = 2, exceptions=(requests.exceptions.RequestException,)):
     def decorator(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
@@ -142,6 +142,8 @@ class CoinMarketCapProvider(CryptoDataSource):
             ):
                 raise ProviderUnavailableError("Ошибка API CoinMarketCap")
             coins = payload.get("data")
+            if not isinstance(coins, list):
+                raise ProviderUnavailableError("Некорректный каталог монет")
             if _catalog_contains_symbol(coins, symbol):
                 return True
             if len(coins) < self.CATALOG_PAGE_SIZE:

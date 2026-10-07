@@ -10,7 +10,6 @@ from crypto import services
 from crypto.models import Snapshot, WatchlistItem
 from providers import CryptoDataSource, ProviderUnavailableError
 
-
 pytestmark = pytest.mark.django_db
 
 

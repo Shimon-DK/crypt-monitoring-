@@ -1,11 +1,16 @@
+from typing import Protocol, cast
+
 import pytest
 from django.db import DataError, IntegrityError, connection, models, transaction
 from psycopg2 import errorcodes
 
 from crypto.models import CoinPrice, Snapshot, WatchlistItem
 
-
 pytestmark = pytest.mark.django_db
+
+
+class WatchlistItemWithUserId(Protocol):
+    user_id: int
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +41,7 @@ def test_watchlist_item_belongs_to_configured_user(user, django_user_model):
     item = WatchlistItem.objects.create(user=user, symbol="BTC")
     item.refresh_from_db()
 
-    assert item.user_id == user.pk
+    assert cast(WatchlistItemWithUserId, item).user_id == user.pk
     assert item.user == user
     assert WatchlistItem._meta.get_field("user").related_model is django_user_model
 
@@ -55,13 +60,14 @@ def test_watchlist_items_reverse_relation_contains_only_own_items(user, other_us
 def test_duplicate_user_and_symbol_is_rejected_by_database(user):
     original = WatchlistItem.objects.create(user=user, symbol="BTC")
 
-    with pytest.raises(IntegrityError) as error:
-        with transaction.atomic():
-            WatchlistItem.objects.create(user=user, symbol="BTC")
+    with pytest.raises(IntegrityError) as error, transaction.atomic():
+        WatchlistItem.objects.create(user=user, symbol="BTC")
 
-    assert error.value.__cause__.pgcode == errorcodes.UNIQUE_VIOLATION
+    cause = error.value.__cause__
+    assert cause is not None
+    assert getattr(cause, "pgcode", None) == errorcodes.UNIQUE_VIOLATION
     assert (
-        error.value.__cause__.diag.constraint_name
+        getattr(getattr(cause, "diag", None), "constraint_name", None)
         == "crypto_watchlistitem_user_symbol_uniq"
     )
     assert list(user.watchlist_items.values_list("pk", flat=True)) == [original.pk]
@@ -96,11 +102,12 @@ def test_symbol_max_length_is_twenty_and_boundary_value_persists(user):
 
 
 def test_overlong_symbol_is_rejected_by_postgresql(user):
-    with pytest.raises(DataError) as error:
-        with transaction.atomic():
-            WatchlistItem.objects.create(user=user, symbol="X" * 21)
+    with pytest.raises(DataError) as error, transaction.atomic():
+        WatchlistItem.objects.create(user=user, symbol="X" * 21)
 
-    assert error.value.__cause__.pgcode == errorcodes.STRING_DATA_RIGHT_TRUNCATION
+    cause = error.value.__cause__
+    assert cause is not None
+    assert getattr(cause, "pgcode", None) == errorcodes.STRING_DATA_RIGHT_TRUNCATION
     assert not user.watchlist_items.exists()
 
 

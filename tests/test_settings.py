@@ -30,7 +30,7 @@ def test_settings_rejects_invalid_storage(monkeypatch):
     monkeypatch.setenv("STORAGE", "unknown")
 
     with pytest.raises(ValueError, match="unknown"):
-        Settings().storage
+        _ = Settings().storage
 
 
 def test_settings_reads_both_environment_values_after_import(monkeypatch):

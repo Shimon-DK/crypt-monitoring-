@@ -17,7 +17,6 @@ from crypto.services import (
 )
 from providers import CryptoDataSource, ProviderUnavailableError
 
-
 pytestmark = pytest.mark.django_db
 
 
@@ -162,9 +161,13 @@ def test_concurrent_duplicate_uses_database_constraint_and_keeps_transaction_usa
 def test_unexpected_integrity_error_is_not_duplicate(
     user, provider, monkeypatch, code, constraint_name
 ):
+    class DatabaseErrorStub(Exception):
+        pgcode: str
+        diag: SimpleNamespace
+
     failure = IntegrityError("Неожиданная ошибка целостности")
     if code is not None:
-        cause = Exception("Ошибка базы данных")
+        cause = DatabaseErrorStub("Ошибка базы данных")
         cause.pgcode = code
         cause.diag = SimpleNamespace(constraint_name=constraint_name)
         failure.__cause__ = cause

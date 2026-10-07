@@ -15,7 +15,6 @@ from django.urls import resolve, reverse
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.settings import api_settings
 
-
 SETTINGS_FILE = Path(__file__).resolve().parents[1] / "config" / "settings.py"
 REQUIRED_VARIABLES = (
     "POSTGRES_DB",
@@ -94,11 +93,15 @@ def test_debug_parses_explicit_boolean(
 def test_debug_rejects_invalid_value(settings_environment, monkeypatch):
     monkeypatch.setenv("DJANGO_DEBUG", "invalid")
 
-    with pytest.raises(ImproperlyConfigured, match="DJANGO_DEBUG must be True or False"):
+    with pytest.raises(
+        ImproperlyConfigured, match="DJANGO_DEBUG must be True or False"
+    ):
         runpy.run_path(str(SETTINGS_FILE))
 
 
-def test_dotenv_loading_is_independent_of_cwd_and_legacy_settings(tmp_path, monkeypatch):
+def test_dotenv_loading_is_independent_of_cwd_and_legacy_settings(
+    tmp_path, monkeypatch
+):
     project_root = tmp_path / "project"
     config_dir = project_root / "config"
     config_dir.mkdir(parents=True)
@@ -106,7 +109,9 @@ def test_dotenv_loading_is_independent_of_cwd_and_legacy_settings(tmp_path, monk
     settings_file.write_bytes(SETTINGS_FILE.read_bytes())
     values = {name: secrets.token_urlsafe(32) for name in REQUIRED_VARIABLES}
     values.update(
-        POSTGRES_HOST="localhost", POSTGRES_PORT="5432", DJANGO_DEBUG="False",
+        POSTGRES_HOST="localhost",
+        POSTGRES_PORT="5432",
+        DJANGO_DEBUG="False",
         EXCHANGE_PROVIDER="coingecko",
     )
     (project_root / ".env").write_text(
@@ -144,7 +149,9 @@ def test_admin_route_resolves():
 
 def test_rest_framework_is_installed_and_registered():
     assert "rest_framework" in settings.INSTALLED_APPS
-    assert apps.get_app_config("rest_framework").module.__name__ == "rest_framework"
+    module = apps.get_app_config("rest_framework").module
+    assert module is not None
+    assert module.__name__ == "rest_framework"
 
 
 def test_global_drf_pagination_uses_twenty_items_per_page():
@@ -164,8 +171,10 @@ def test_django_server_entry_points_load(module_name, handler):
 @pytest.mark.parametrize(
     "value, expected",
     [
-        ("coingecko", "coingecko"), ("coinmarketcap", "coinmarketcap"),
-        ("cmc", "coinmarketcap"), (" CoinMarketCap ", "coinmarketcap"),
+        ("coingecko", "coingecko"),
+        ("coinmarketcap", "coinmarketcap"),
+        ("cmc", "coinmarketcap"),
+        (" CoinMarketCap ", "coinmarketcap"),
     ],
 )
 def test_exchange_provider_is_loaded_from_environment(

@@ -8,7 +8,6 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from crypto.models import Snapshot
 
-
 pytestmark = pytest.mark.django_db
 
 
@@ -47,8 +46,16 @@ def test_valid_credentials_return_access_and_refresh(token_pair, user):
     refresh = RefreshToken(token_pair["refresh"])
     assert access["user_id"] == str(user.pk)
     assert refresh["user_id"] == str(user.pk)
-    assert access["exp"] - access["iat"] == 300
-    assert refresh["exp"] - refresh["iat"] == 86400
+    access_exp = access["exp"]
+    access_iat = access["iat"]
+    assert isinstance(access_exp, int)
+    assert isinstance(access_iat, int)
+    assert access_exp - access_iat == 300
+    refresh_exp = refresh["exp"]
+    refresh_iat = refresh["iat"]
+    assert isinstance(refresh_exp, int)
+    assert isinstance(refresh_iat, int)
+    assert refresh_exp - refresh_iat == 86400
 
 
 def test_refresh_returns_new_access_without_rotation(api_client, token_pair, user):
@@ -62,7 +69,11 @@ def test_refresh_returns_new_access_without_rotation(api_client, token_pair, use
         access = AccessToken(response.json()["access"])
         assert access["user_id"] == str(user.pk)
         assert access["jti"] != original_access["jti"]
-        assert access["exp"] - access["iat"] == 300
+        access_exp = access["exp"]
+        access_iat = access["iat"]
+        assert isinstance(access_exp, int)
+        assert isinstance(access_iat, int)
+        assert access_exp - access_iat == 300
         api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.json()['access']}")
         authenticated = api_client.get("/api/snapshots/")
         assert authenticated.status_code == 200

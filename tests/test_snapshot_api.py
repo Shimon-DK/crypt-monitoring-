@@ -6,7 +6,6 @@ from rest_framework.test import APIClient
 
 from crypto.models import CoinPrice, Snapshot
 
-
 pytestmark = pytest.mark.django_db
 
 

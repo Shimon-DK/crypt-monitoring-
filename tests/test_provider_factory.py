@@ -13,7 +13,9 @@ from providers import CoinGeckoProvider, CoinMarketCapProvider
         (" CoinMarketCap ", CoinMarketCapProvider),
     ],
 )
-def test_factory_selects_existing_provider(source, provider_class):
+def test_factory_selects_existing_provider(
+    source, provider_class: type[CoinGeckoProvider] | type[CoinMarketCapProvider]
+):
     provider = create_provider(source, api_key="test-api-key")
 
     assert isinstance(provider, provider_class)
@@ -48,7 +50,11 @@ def test_coingecko_factory_preserves_keyless_construction():
     ],
 )
 def test_exchange_factory_uses_django_settings(
-    settings, monkeypatch, source, provider_class, key_name
+    settings,
+    monkeypatch,
+    source,
+    provider_class: type[CoinGeckoProvider] | type[CoinMarketCapProvider],
+    key_name,
 ):
     settings.EXCHANGE_PROVIDER = source
     settings.COINMARKETCAP_API_KEY = "test-cmc-key"

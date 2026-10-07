@@ -1,6 +1,7 @@
 import json
 import sqlite3
 from copy import deepcopy
+from typing import Any, cast
 
 import pytest
 
@@ -26,7 +27,7 @@ def two_snapshots(sqlite_storage, report_results):
 
 def test_base_storage_cannot_be_instantiated():
     with pytest.raises(TypeError):
-        BaseStorage()
+        cast(Any, BaseStorage)()
 
 
 def test_json_storage_implements_base_storage(tmp_path):
@@ -79,17 +80,16 @@ def test_sqlite_storage_creates_schema_and_enforces_foreign_key(
     ).fetchall()
     assert any(row[2] == "snapshots" and row[3] == "snapshot_id" for row in foreign_keys)
 
-    with pytest.raises(sqlite3.IntegrityError):
-        with sqlite_connection:
-            sqlite_connection.execute(
-                """
-                INSERT INTO coin_prices (
-                    snapshot_id, name, symbol, price,
-                    change_24h, total_volume, market_cap
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (999, "Orphan", "ORPHAN", 1, 1, 1, 1),
-            )
+    with pytest.raises(sqlite3.IntegrityError), sqlite_connection:
+        sqlite_connection.execute(
+            """
+            INSERT INTO coin_prices (
+                snapshot_id, name, symbol, price,
+                change_24h, total_volume, market_cap
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (999, "Orphan", "ORPHAN", 1, 1, 1, 1),
+        )
 
 
 def test_sqlite_save_stores_all_coins_and_appends_snapshots(

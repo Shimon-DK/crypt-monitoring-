@@ -12,13 +12,17 @@ def catalog_provider(request, monkeypatch):
     if request.param == "coingecko":
         provider = CoinGeckoProvider()
 
-        def payload(coins):
+        def coingecko_payload(coins):
             return coins
+
+        payload = coingecko_payload
     else:
         provider = CoinMarketCapProvider("test-api-key")
 
-        def payload(coins):
+        def coinmarketcap_payload(coins):
             return {"data": coins, "status": {"error_code": 0}}
+
+        payload = coinmarketcap_payload
 
     response = Mock()
     response.json.return_value = payload(

@@ -4,10 +4,12 @@ charset-normalizer==3.5.1
 colorama==0.4.6
 Django==5.2.17
 djangorestframework==3.18.1
+djangorestframework-simplejwt==5.5.1
 idna==3.19
 markdown-it-py==4.2.0
 mdurl==0.1.2
 Pygments==2.21.0
+PyJWT==2.15.1
 psycopg2==2.9.13
 pytest==9.1.1
 pytest-cov==7.1.0

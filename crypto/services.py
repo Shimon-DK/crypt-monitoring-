@@ -1,0 +1,66 @@
+from django.db import IntegrityError, transaction
+from django.db.models import QuerySet
+
+from .models import WatchlistItem
+
+
+class WatchlistError(Exception):
+    pass
+
+
+class InvalidSymbolError(WatchlistError):
+    pass
+
+
+class DuplicateWatchlistItemError(WatchlistError):
+    pass
+
+
+class UnknownSymbolError(WatchlistError):
+    pass
+
+
+class WatchlistItemNotFoundError(WatchlistError):
+    pass
+
+
+def add_watchlist_item(*, user, symbol, provider) -> WatchlistItem:
+    if not isinstance(symbol, str):
+        raise InvalidSymbolError("Symbol должен быть строкой")
+    symbol = symbol.strip().upper()
+    max_length = WatchlistItem._meta.get_field("symbol").max_length
+    if not symbol or len(symbol) > max_length:
+        raise InvalidSymbolError(
+            f"Symbol должен содержать от 1 до {max_length} символов"
+        )
+
+    if WatchlistItem.objects.filter(user=user, symbol=symbol).exists():
+        raise DuplicateWatchlistItemError("Монета уже есть в списке отслеживания")
+
+    if not provider.symbol_exists(symbol):
+        raise UnknownSymbolError("Монета не найдена у провайдера")
+
+    try:
+        with transaction.atomic():
+            return WatchlistItem.objects.create(user=user, symbol=symbol)
+    except IntegrityError as exc:
+        cause = exc.__cause__
+        constraint_name = getattr(getattr(cause, "diag", None), "constraint_name", None)
+        if (
+            getattr(cause, "pgcode", None) == "23505"
+            and constraint_name == "crypto_watchlistitem_user_symbol_uniq"
+        ):
+            raise DuplicateWatchlistItemError(
+                "Монета уже есть в списке отслеживания"
+            ) from exc
+        raise
+
+
+def list_watchlist_items(*, user) -> QuerySet[WatchlistItem]:
+    return WatchlistItem.objects.filter(user=user).order_by("id")
+
+
+def remove_watchlist_item(*, user, item_id) -> None:
+    deleted_count, _ = WatchlistItem.objects.filter(user=user, id=item_id).delete()
+    if deleted_count == 0:
+        raise WatchlistItemNotFoundError("Запись списка отслеживания не найдена")

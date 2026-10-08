@@ -76,6 +76,26 @@ def test_empty_snapshot_list_is_paginated(api_client):
     }
 
 
+def test_nonempty_snapshot_list_uses_two_queries_without_loading_prices(
+    api_client, snapshot, django_assert_num_queries
+):
+    create_coin(snapshot)
+
+    with django_assert_num_queries(2) as queries:
+        response = api_client.get("/api/snapshots/")
+        assert response.status_code == 200
+        assert response.json() == {
+            "count": 1,
+            "next": None,
+            "previous": None,
+            "results": [{"id": snapshot.pk, "created_at": "2026-10-06T12:00:00Z"}],
+        }
+
+    assert "COUNT(" in queries.captured_queries[0]["sql"]
+    assert all("crypto_snapshot" in query["sql"] for query in queries.captured_queries)
+    assert all("crypto_coinprice" not in query["sql"] for query in queries.captured_queries)
+
+
 def test_snapshot_pages_use_twenty_items_and_deterministic_newest_first_order(
     api_client
 ):

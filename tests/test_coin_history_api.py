@@ -1,0 +1,263 @@
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from rest_framework.test import APIClient
+
+from crypto.models import CoinPrice, Snapshot
+from crypto.serializers import CoinHistorySerializer
+
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def api_client():
+    return APIClient()
+
+
+@pytest.fixture
+def snapshot():
+    return Snapshot.objects.create(
+        created_at=datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
+    )
+
+
+def create_coin(snapshot, **overrides):
+    values = {
+        "name": "Bitcoin",
+        "symbol": "bTc",
+        "price": 100.5,
+        "change_24h": -2.5,
+        "total_volume": 1_000.0,
+        "market_cap": 10_000.0,
+    }
+    values.update(overrides)
+    return CoinPrice.objects.create(snapshot=snapshot, **values)
+
+
+@pytest.fixture
+def mixed_history(snapshot):
+    later = Snapshot.objects.create(created_at=snapshot.created_at + timedelta(days=1))
+    earlier = Snapshot.objects.create(created_at=snapshot.created_at - timedelta(days=1))
+    latest_coin = create_coin(later, symbol="BTC")
+    middle_coin = create_coin(snapshot, symbol="btc")
+    earliest_coin = create_coin(earlier, symbol="bTc")
+    ether = create_coin(earlier, name="Ethereum", symbol="ETH")
+    wrapped = create_coin(snapshot, name="Wrapped Bitcoin", symbol="WBTC")
+    return [earliest_coin, ether, middle_coin, wrapped, latest_coin]
+
+
+def test_empty_coin_history_is_paginated(api_client):
+    response = api_client.get("/api/coins/")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "count": 0,
+        "next": None,
+        "previous": None,
+        "results": [],
+    }
+
+
+def test_coin_history_has_exact_fields_and_snapshot_timestamp(api_client, snapshot):
+    coin = create_coin(snapshot)
+
+    response = api_client.get("/api/coins/")
+
+    assert response.status_code == 200
+    assert set(response.json()) == {"count", "next", "previous", "results"}
+    assert response.json()["results"] == [
+        {
+            "id": coin.pk,
+            "snapshot": snapshot.pk,
+            "created_at": "2026-10-06T12:00:00Z",
+            "name": "Bitcoin",
+            "symbol": "bTc",
+            "price": 100.5,
+            "change_24h": -2.5,
+            "total_volume": 1_000.0,
+            "market_cap": 10_000.0,
+        }
+    ]
+
+
+def test_history_timestamp_is_read_only(snapshot):
+    coin = create_coin(snapshot)
+    serializer = CoinHistorySerializer(
+        coin, data={"created_at": "2000-01-01T00:00:00Z"}, partial=True
+    )
+
+    assert serializer.fields["created_at"].read_only
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.validated_data == {}
+    serializer.save()
+    snapshot.refresh_from_db()
+    assert snapshot.created_at == datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("symbol", ["BTC", "btc", "bTc"])
+def test_symbol_filter_is_case_insensitive_and_exact(api_client, mixed_history, symbol):
+    response = api_client.get("/api/coins/", {"symbol": symbol})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["count"] == 3
+    assert [row["id"] for row in body["results"]] == [
+        coin.pk for coin in mixed_history if coin.symbol.lower() == "btc"
+    ]
+    assert [row["symbol"] for row in body["results"]] == ["bTc", "btc", "BTC"]
+    assert len({row["snapshot"] for row in body["results"]}) == 3
+
+
+def test_unknown_symbol_returns_empty_history(api_client, mixed_history):
+    response = api_client.get("/api/coins/", {"symbol": "UNKNOWN"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "count": 0,
+        "next": None,
+        "previous": None,
+        "results": [],
+    }
+
+
+@pytest.mark.parametrize("params", [{}, {"symbol": ""}])
+def test_absent_or_empty_symbol_returns_all_history(api_client, mixed_history, params):
+    response = api_client.get("/api/coins/", params)
+
+    assert response.status_code == 200
+    assert response.json()["count"] == len(mixed_history)
+    assert [row["id"] for row in response.json()["results"]] == [
+        coin.pk for coin in mixed_history
+    ]
+
+
+def test_history_order_uses_timestamp_then_snapshot_id_then_coin_id(api_client, snapshot):
+    tied_snapshot = Snapshot.objects.create(created_at=snapshot.created_at)
+    earlier = Snapshot.objects.create(created_at=snapshot.created_at - timedelta(days=1))
+    later = Snapshot.objects.create(created_at=snapshot.created_at + timedelta(days=1))
+    later_coin = create_coin(later)
+    tied_coin = create_coin(tied_snapshot)
+    first_coin = create_coin(snapshot, symbol="ZZZ")
+    second_coin = create_coin(snapshot, symbol="AAA")
+    earlier_coin = create_coin(earlier)
+
+    response = api_client.get("/api/coins/")
+
+    assert response.status_code == 200
+    assert [row["id"] for row in response.json()["results"]] == [
+        earlier_coin.pk,
+        first_coin.pk,
+        second_coin.pk,
+        tied_coin.pk,
+        later_coin.pk,
+    ]
+
+
+@pytest.mark.parametrize("symbol", [None, "bTc"])
+def test_history_pagination_filters_before_count_and_keeps_symbol(
+    api_client, snapshot, symbol
+):
+    coins = []
+    for index in range(25):
+        current = Snapshot.objects.create(
+            created_at=snapshot.created_at + timedelta(minutes=index)
+        )
+        # Distractors precede BTC so pagination before filtering would lose rows.
+        if index < 5:
+            coins.append(create_coin(current, name="Ethereum", symbol="ETH"))
+        coins.append(create_coin(current, symbol=("BTC", "btc", "bTc")[index % 3]))
+    expected = [coin for coin in coins if symbol is None or coin.symbol.lower() == "btc"]
+    params = {} if symbol is None else {"symbol": symbol}
+
+    first = api_client.get("/api/coins/", params)
+
+    assert first.status_code == 200
+    first_body = first.json()
+    assert first_body["count"] == len(expected)
+    assert first_body["previous"] is None
+    assert [row["id"] for row in first_body["results"]] == [
+        coin.pk for coin in expected[:20]
+    ]
+    next_params = parse_qs(urlsplit(first_body["next"]).query)
+    assert next_params["page"] == ["2"]
+    if symbol is not None:
+        assert next_params["symbol"] == [symbol]
+
+    second = api_client.get(first_body["next"])
+
+    assert second.status_code == 200
+    second_body = second.json()
+    assert second_body["count"] == len(expected)
+    assert second_body["next"] is None
+    assert [row["id"] for row in second_body["results"]] == [
+        coin.pk for coin in expected[20:]
+    ]
+    previous_params = parse_qs(urlsplit(second_body["previous"]).query)
+    if symbol is not None:
+        assert previous_params["symbol"] == [symbol]
+    previous = api_client.get(second_body["previous"])
+    assert previous.status_code == 200
+    assert previous.json() == first_body
+
+
+@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
+def test_coin_history_rejects_writes_without_changing_database(
+    api_client, snapshot, method
+):
+    coin = create_coin(snapshot)
+    before_snapshots = list(Snapshot.objects.order_by("pk").values())
+    before_prices = list(CoinPrice.objects.order_by("pk").values())
+
+    response = getattr(api_client, method)(
+        "/api/coins/",
+        {"id": coin.pk, "snapshot": snapshot.pk, "symbol": "ETH", "price": 0},
+        format="json",
+    )
+
+    assert response.status_code == 405
+    assert list(Snapshot.objects.order_by("pk").values()) == before_snapshots
+    assert list(CoinPrice.objects.order_by("pk").values()) == before_prices
+
+
+def test_coin_history_has_no_detail_route(api_client, snapshot):
+    coin = create_coin(snapshot)
+
+    response = api_client.get(f"/api/coins/{coin.pk}/")
+
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("method", ["head", "options"])
+def test_coin_history_supports_head_and_options(api_client, method):
+    response = getattr(api_client, method)("/api/coins/")
+
+    assert response.status_code == 200
+    assert set(response["Allow"].split(", ")) == {"GET", "HEAD", "OPTIONS"}
+
+
+def test_coin_history_browsable_api_renders(api_client, snapshot):
+    create_coin(snapshot)
+
+    response = api_client.get("/api/coins/", HTTP_ACCEPT="text/html")
+
+    assert response.status_code == 200
+    assert response["Content-Type"].startswith("text/html")
+    assert b"<html" in response.content
+
+
+@pytest.mark.parametrize("coin_count", [1, 20])
+def test_history_reads_snapshot_timestamps_without_n_plus_one(
+    api_client, snapshot, django_assert_num_queries, coin_count
+):
+    for index in range(coin_count):
+        current = Snapshot.objects.create(
+            created_at=snapshot.created_at + timedelta(minutes=index)
+        )
+        create_coin(current)
+
+    with django_assert_num_queries(2):
+        response = api_client.get("/api/coins/", {"symbol": "BTC"})
+        assert response.status_code == 200
+        assert len(response.json()["results"]) == coin_count

@@ -23,7 +23,13 @@ from .serializers import (
 
 class SnapshotViewSet(ModelViewSet):
     http_method_names = ["get", "head", "options"]
-    queryset = Snapshot.objects.order_by("-created_at", "-id").prefetch_related("prices")
+    queryset = Snapshot.objects.order_by("-created_at", "-id")
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.action == "retrieve":
+            queryset = queryset.prefetch_related("prices")
+        return queryset
 
     def get_serializer_class(self):
         if self.action == "retrieve":

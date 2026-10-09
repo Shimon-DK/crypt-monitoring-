@@ -1,7 +1,7 @@
 from django.db import IntegrityError, transaction
-from django.db.models import QuerySet
+from django.db.models import Avg, Max, Min, QuerySet, Sum
 
-from .models import WatchlistItem
+from .models import CoinPrice, Snapshot, WatchlistItem
 
 
 class WatchlistError(Exception):
@@ -64,3 +64,44 @@ def remove_watchlist_item(*, user, item_id) -> None:
     deleted_count, _ = WatchlistItem.objects.filter(user=user, id=item_id).delete()
     if deleted_count == 0:
         raise WatchlistItemNotFoundError("Запись списка отслеживания не найдена")
+
+
+def _latest_snapshot_prices() -> QuerySet[CoinPrice]:
+    snapshot_id = (
+        Snapshot.objects.order_by("-created_at", "-id")
+        .values_list("id", flat=True)
+        .first()
+    )
+    if snapshot_id is None:
+        return CoinPrice.objects.none()
+    return CoinPrice.objects.filter(snapshot_id=snapshot_id)
+
+
+def get_market_stats() -> dict[str, float | None]:
+    return _latest_snapshot_prices().aggregate(
+        min_price=Min("price"),
+        max_price=Max("price"),
+        avg_price=Avg("price"),
+        total_market_cap=Sum("market_cap"),
+    )
+
+
+def list_top_movers() -> QuerySet[CoinPrice]:
+    return _latest_snapshot_prices().order_by("-change_24h", "id")[:10]
+
+
+def list_volume_leaders() -> QuerySet[CoinPrice]:
+    return _latest_snapshot_prices().order_by("-total_volume", "id")[:10]
+
+
+def filter_coin_prices(
+    *,
+    queryset: QuerySet[CoinPrice],
+    min_price: float | None = None,
+    max_price: float | None = None,
+) -> QuerySet[CoinPrice]:
+    if min_price is not None:
+        queryset = queryset.filter(price__gte=min_price)
+    if max_price is not None:
+        queryset = queryset.filter(price__lte=max_price)
+    return queryset

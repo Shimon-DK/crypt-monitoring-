@@ -250,17 +250,31 @@ def test_coin_history_browsable_api_renders(api_client, snapshot):
     assert b"<html" in response.content
 
 
-@pytest.mark.parametrize("coin_count", [1, 20])
+@pytest.mark.parametrize("coin_count", [1, 10, 20])
+@pytest.mark.parametrize("symbol", [None, "BTC"])
 def test_history_reads_snapshot_timestamps_without_n_plus_one(
-    api_client, snapshot, django_assert_num_queries, coin_count
+    api_client, snapshot, django_assert_num_queries, coin_count, symbol
 ):
+    coins = []
     for index in range(coin_count):
         current = Snapshot.objects.create(
             created_at=snapshot.created_at + timedelta(minutes=index)
         )
-        create_coin(current)
+        coins.append(create_coin(current))
 
     with django_assert_num_queries(2):
-        response = api_client.get("/api/coins/", {"symbol": "BTC"})
+        response = api_client.get("/api/coins/", {"symbol": symbol} if symbol else {})
         assert response.status_code == 200
-        assert len(response.json()["results"]) == coin_count
+        data = response.json()
+        assert data["count"] == coin_count
+        assert data["next"] is None
+        assert data["previous"] is None
+        assert len(data["results"]) == coin_count
+        assert [row["id"] for row in data["results"]] == [coin.pk for coin in coins]
+        assert [row["snapshot"] for row in data["results"]] == [
+            coin.snapshot_id for coin in coins
+        ]
+        assert [row["created_at"] for row in data["results"]] == [
+            coin.snapshot.created_at.isoformat().replace("+00:00", "Z")
+            for coin in coins
+        ]

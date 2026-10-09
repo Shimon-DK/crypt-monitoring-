@@ -281,6 +281,31 @@ def test_list_is_paginated_ordered_and_isolated(
     provider.symbol_exists.assert_not_called()
 
 
+@pytest.mark.parametrize("item_count", [1, 10, 20])
+def test_list_with_jwt_uses_three_queries_and_excludes_other_users(
+    authenticated_client, user, other_user, django_assert_num_queries, item_count
+):
+    # Чередуем владельцев и повторяем символы для проверки фильтрации по пользователю.
+    own_items = []
+    for index in range(item_count):
+        WatchlistItem.objects.create(user=other_user, symbol=f"COIN{index}")
+        own_items.append(
+            WatchlistItem.objects.create(user=user, symbol=f"COIN{index}")
+        )
+
+    with django_assert_num_queries(3):
+        response = authenticated_client.get("/api/watchlist/")
+        assert response.status_code == 200
+        assert response.json() == {
+            "count": item_count,
+            "next": None,
+            "previous": None,
+            "results": [
+                {"id": item.pk, "symbol": item.symbol} for item in own_items
+            ],
+        }
+
+
 def test_empty_list_does_not_include_other_user(authenticated_client, other_user):
     WatchlistItem.objects.create(user=other_user, symbol="BTC")
 

@@ -1,4 +1,5 @@
 from io import StringIO
+from typing import Protocol, cast
 from unittest.mock import Mock
 
 import pytest
@@ -6,12 +7,20 @@ import requests
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import DatabaseError, connection
+from django.db.models import Manager
 
 from crypto.models import CoinPrice, Snapshot
 from service import CryptoAnalysisService
 
-
 pytestmark = pytest.mark.django_db(transaction=True)
+
+
+class SnapshotWithPrices(Protocol):
+    prices: Manager[CoinPrice]
+
+
+def snapshot_prices(snapshot: Snapshot) -> Manager[CoinPrice]:
+    return cast(SnapshotWithPrices, snapshot).prices
 
 
 @pytest.fixture(autouse=True)
@@ -131,8 +140,8 @@ def test_success_persists_every_coin_with_all_fields_and_outputs_after_commit(
 
     snapshot = Snapshot.objects.get()
     assert requested_top == [3]
-    assert snapshot.prices.count() == 4
-    assert list(snapshot.prices.order_by("id").values(
+    assert snapshot_prices(snapshot).count() == 4
+    assert list(snapshot_prices(snapshot).order_by("id").values(
         "name", "symbol", "price", "change_24h", "total_volume", "market_cap"
     )) == [
         {
@@ -167,7 +176,7 @@ def test_second_run_creates_an_independent_snapshot(api_get):
     snapshots = list(Snapshot.objects.order_by("id"))
     assert len(snapshots) == 2
     assert snapshots[0].pk != snapshots[1].pk
-    assert [snapshot.prices.count() for snapshot in snapshots] == [2, 2]
+    assert [snapshot_prices(snapshot).count() for snapshot in snapshots] == [2, 2]
     assert CoinPrice.objects.count() == 4
 
 

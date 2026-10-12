@@ -1,5 +1,6 @@
 import csv
 import io
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -11,7 +12,7 @@ from storage import JsonStorage
 
 def test_report_output_cannot_be_instantiated():
     with pytest.raises(TypeError):
-        ReportOutput()
+        cast(Any, ReportOutput)()
 
 
 @pytest.mark.parametrize(

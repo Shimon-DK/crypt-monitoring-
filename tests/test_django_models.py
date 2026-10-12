@@ -1,12 +1,26 @@
+from typing import Protocol, cast
+
 import pytest
 from django.db import IntegrityError, connection, transaction
+from django.db.models import Manager
 from django.utils import timezone
 from psycopg2 import errorcodes
 
 from crypto.models import CoinPrice, Snapshot
 
-
 pytestmark = pytest.mark.django_db
+
+
+class SnapshotWithPrices(Protocol):
+    prices: Manager[CoinPrice]
+
+
+class CoinPriceWithSnapshotId(Protocol):
+    snapshot_id: int
+
+
+def snapshot_prices(snapshot: Snapshot) -> Manager[CoinPrice]:
+    return cast(SnapshotWithPrices, snapshot).prices
 
 
 @pytest.fixture(autouse=True)
@@ -63,10 +77,10 @@ def test_snapshot_created_at_is_timezone_aware():
 def test_coin_price_round_trip_and_reverse_relation():
     snapshot = Snapshot.objects.create()
     coin = CoinPrice.objects.create(**coin_values(snapshot, symbol="bTc"))
-    saved = snapshot.prices.get()
+    saved = snapshot_prices(snapshot).get()
 
     assert saved.pk == coin.pk
-    assert saved.snapshot_id == snapshot.pk
+    assert cast(CoinPriceWithSnapshotId, saved).snapshot_id == snapshot.pk
     assert saved.name == "Bitcoin"
     assert saved.symbol == "bTc"
     assert saved.price == 100.5
@@ -85,7 +99,7 @@ def test_deleting_snapshot_cascades_only_its_own_prices():
 
     assert not CoinPrice.objects.filter(pk=deleted_price.pk).exists()
     assert CoinPrice.objects.filter(pk=retained_price.pk).exists()
-    assert retained_snapshot.prices.count() == 1
+    assert snapshot_prices(retained_snapshot).count() == 1
 
 
 @pytest.mark.parametrize("duplicate_symbol", ["BTC", "btc"])
@@ -93,18 +107,19 @@ def test_symbol_is_unique_case_insensitively_within_snapshot(duplicate_symbol):
     snapshot = Snapshot.objects.create()
     CoinPrice.objects.create(**coin_values(snapshot))
 
-    with pytest.raises(IntegrityError) as error:
-        with transaction.atomic():
-            CoinPrice.objects.create(
-                **coin_values(snapshot, symbol=duplicate_symbol)
-            )
+    with pytest.raises(IntegrityError) as error, transaction.atomic():
+        CoinPrice.objects.create(
+            **coin_values(snapshot, symbol=duplicate_symbol)
+        )
 
-    assert error.value.__cause__.pgcode == errorcodes.UNIQUE_VIOLATION
+    cause = error.value.__cause__
+    assert cause is not None
+    assert getattr(cause, "pgcode", None) == errorcodes.UNIQUE_VIOLATION
     assert (
-        error.value.__cause__.diag.constraint_name
+        getattr(getattr(cause, "diag", None), "constraint_name", None)
         == "crypto_coinprice_snapshot_symbol_ci_uniq"
     )
-    assert snapshot.prices.count() == 1
+    assert snapshot_prices(snapshot).count() == 1
 
 
 @pytest.mark.parametrize("other_symbol", ["BTC", "btc"])
@@ -119,21 +134,22 @@ def test_symbol_can_repeat_in_another_snapshot_with_original_case(other_symbol):
     other_price.refresh_from_db()
 
     assert other_price.symbol == other_symbol
-    assert first_snapshot.prices.count() == 1
-    assert other_snapshot.prices.count() == 1
+    assert snapshot_prices(first_snapshot).count() == 1
+    assert snapshot_prices(other_snapshot).count() == 1
 
 
 @pytest.mark.parametrize("field", ["price", "total_volume", "market_cap"])
 def test_negative_numeric_value_is_rejected_by_database(field):
     snapshot = Snapshot.objects.create()
 
-    with pytest.raises(IntegrityError) as error:
-        with transaction.atomic():
-            CoinPrice.objects.create(**coin_values(snapshot, **{field: -0.01}))
+    with pytest.raises(IntegrityError) as error, transaction.atomic():
+        CoinPrice.objects.create(**coin_values(snapshot, **{field: -0.01}))
 
-    assert error.value.__cause__.pgcode == errorcodes.CHECK_VIOLATION
+    cause = error.value.__cause__
+    assert cause is not None
+    assert getattr(cause, "pgcode", None) == errorcodes.CHECK_VIOLATION
     assert (
-        error.value.__cause__.diag.constraint_name
+        getattr(getattr(cause, "diag", None), "constraint_name", None)
         == f"crypto_coinprice_{field}_nonnegative"
     )
 
@@ -145,11 +161,12 @@ def test_negative_numeric_value_is_rejected_by_database(field):
 def test_required_field_rejects_null_at_database_level(field):
     snapshot = Snapshot.objects.create()
 
-    with pytest.raises(IntegrityError) as error:
-        with transaction.atomic():
-            CoinPrice.objects.create(**coin_values(snapshot, **{field: None}))
+    with pytest.raises(IntegrityError) as error, transaction.atomic():
+        CoinPrice.objects.create(**coin_values(snapshot, **{field: None}))
 
-    assert error.value.__cause__.pgcode == errorcodes.NOT_NULL_VIOLATION
+    cause = error.value.__cause__
+    assert cause is not None
+    assert getattr(cause, "pgcode", None) == errorcodes.NOT_NULL_VIOLATION
 
 
 def test_zero_values_and_negative_daily_change_are_allowed():
@@ -180,4 +197,6 @@ def test_nonexistent_snapshot_id_is_rejected_by_database():
     with pytest.raises(IntegrityError) as error:
         CoinPrice.objects.create(**values)
 
-    assert error.value.__cause__.pgcode == errorcodes.FOREIGN_KEY_VIOLATION
+    cause = error.value.__cause__
+    assert cause is not None
+    assert getattr(cause, "pgcode", None) == errorcodes.FOREIGN_KEY_VIOLATION

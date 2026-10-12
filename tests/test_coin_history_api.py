@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -6,7 +7,6 @@ from rest_framework.test import APIClient
 
 from crypto.models import CoinPrice, Snapshot
 from crypto.serializers import CoinHistorySerializer
-
 
 pytestmark = pytest.mark.django_db
 
@@ -84,8 +84,11 @@ def test_coin_history_has_exact_fields_and_snapshot_timestamp(api_client, snapsh
 
 def test_history_timestamp_is_read_only(snapshot):
     coin = create_coin(snapshot)
-    serializer = CoinHistorySerializer(
-        coin, data={"created_at": "2000-01-01T00:00:00Z"}, partial=True
+    serializer = cast(
+        CoinHistorySerializer,
+        CoinHistorySerializer(
+            coin, data={"created_at": "2000-01-01T00:00:00Z"}, partial=True
+        ),
     )
 
     assert serializer.fields["created_at"].read_only

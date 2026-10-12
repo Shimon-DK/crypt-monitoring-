@@ -1,4 +1,5 @@
 import sqlite3
+from typing import cast
 from unittest.mock import Mock, patch
 
 import pytest
@@ -24,7 +25,7 @@ def test_create_storage_returns_persistent_sqlite_storage(tmp_path, monkeypatch)
         assert isinstance(storage, SqliteStorage)
         assert (tmp_path / "crypto_snapshots.db").is_file()
     finally:
-        storage.close()
+        cast(SqliteStorage, storage).close()
 
 
 def test_factory_closes_connection_on_duplicate_index_failure():
@@ -38,9 +39,11 @@ def test_factory_closes_connection_on_duplicate_index_failure():
     )
     connection.commit()
 
-    with patch("storage_factory.sqlite3.connect", return_value=connection):
-        with pytest.raises(sqlite3.IntegrityError):
-            create_storage(StorageType.SQLITE)
+    with (
+        patch("storage_factory.sqlite3.connect", return_value=connection),
+        pytest.raises(sqlite3.IntegrityError),
+    ):
+        create_storage(StorageType.SQLITE)
 
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         connection.execute("SELECT 1")

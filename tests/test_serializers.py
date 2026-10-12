@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
+from typing import Protocol, cast
 
 import pytest
+from django.db.models import Manager
 
 from crypto.models import CoinPrice, Snapshot
 from crypto.serializers import (
@@ -9,8 +11,11 @@ from crypto.serializers import (
     SnapshotListSerializer,
 )
 
-
 pytestmark = pytest.mark.django_db
+
+
+class SnapshotWithPrices(Protocol):
+    prices: Manager[CoinPrice]
 
 
 @pytest.fixture
@@ -114,10 +119,13 @@ def test_nested_prices_are_read_only_and_cannot_change_related_rows(
     snapshot, coin_price_factory
 ):
     coin = coin_price_factory(snapshot)
-    serializer = SnapshotDetailSerializer(
-        snapshot,
-        data={"prices": [{"id": coin.pk, "symbol": "ETH", "price": -1.0}]},
-        partial=True,
+    serializer = cast(
+        SnapshotDetailSerializer,
+        SnapshotDetailSerializer(
+            snapshot,
+            data={"prices": [{"id": coin.pk, "symbol": "ETH", "price": -1.0}]},
+            partial=True,
+        ),
     )
 
     assert serializer.fields["prices"].read_only is True
@@ -128,4 +136,4 @@ def test_nested_prices_are_read_only_and_cannot_change_related_rows(
     coin.refresh_from_db()
     assert coin.symbol == "BTC"
     assert coin.price == 100.5
-    assert snapshot.prices.count() == 1
+    assert cast(SnapshotWithPrices, snapshot).prices.count() == 1

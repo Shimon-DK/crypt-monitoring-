@@ -6,6 +6,14 @@ from collection import CryptoCollection
 from models import CryptoAsset
 
 
+@pytest.fixture(autouse=True)
+def block_external_http(monkeypatch):
+    def reject_request(*args, **kwargs):
+        raise AssertionError("Реальные HTTP-запросы запрещены в тестах")
+
+    monkeypatch.setattr("requests.sessions.Session.request", reject_request)
+
+
 @pytest.fixture
 def asset_factory():
     def create_asset(**overrides):

@@ -47,3 +47,9 @@ class SnapshotDetailSerializer(serializers.ModelSerializer):
     class Meta:
         model = Snapshot
         fields = ("id", "created_at", "prices")
+
+
+class WatchlistItemSerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    # Исходный тип и пробелы сохраняются для проверки symbol в сервисе.
+    symbol = serializers.JSONField(allow_null=True)

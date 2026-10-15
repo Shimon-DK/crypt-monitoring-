@@ -3,7 +3,6 @@ from contextlib import nullcontext
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
@@ -16,28 +15,22 @@ from django.db import DatabaseError
 from config import celery_app
 from crypto.models import CoinPrice, Snapshot
 from crypto.tasks import collect_snapshot
+from test_support.isolation import IsolationError
 
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
 @pytest.fixture
-def worker_task(monkeypatch):
+def worker_task(monkeypatch, isolated_services):
     broker = os.environ.get("CRYPT9_TEST_REDIS_URL", "memory://")
     if broker == "memory://":
         backend = "cache+memory://"
         lease = Mock(acquired=True)
         monkeypatch.setattr("crypto.tasks.SnapshotLock", lambda: nullcontext(lease))
     else:
-        parsed = urlsplit(broker)
-        assert parsed.scheme == "redis", "Разрешена только схема redis"
-        assert parsed.hostname == "127.0.0.1", "Redis должен быть локальным"
-        assert parsed.port is not None, "Требуется явный порт временного Redis"
-        assert 0 < parsed.port <= 65535 and parsed.port != 6379, (
-            "Рабочий или некорректный порт Redis запрещен"
-        )
-        assert not parsed.query, "Переопределение подключения через query запрещено"
-        backend = parsed._replace(path="/1").geturl()
+        isolated_services.validate_redis_url(broker)
+        backend = isolated_services.redis_url(1)
         monkeypatch.setattr(settings, "CELERY_SNAPSHOT_LOCK_URL", broker)
     app = Celery("retry-check", broker=broker, backend=backend, set_as_current=False)
     app.conf.update(
@@ -91,19 +84,23 @@ def submit(worker):
         "redis://127.0.0.1:6380/0?port=6379",
     ],
 )
-def test_invalid_redis_url_is_rejected_before_worker(monkeypatch, url):
+def test_invalid_redis_url_is_rejected_before_worker(
+    monkeypatch, url, isolated_services
+):
     monkeypatch.setenv("CRYPT9_TEST_REDIS_URL", url)
     create_app = Mock()
     monkeypatch.setattr(__name__ + ".Celery", create_app)
 
-    with pytest.raises((AssertionError, ValueError)):
-        next(worker_task.__wrapped__(monkeypatch))
+    with pytest.raises(IsolationError):
+        next(worker_task.__wrapped__(monkeypatch, isolated_services))
 
     create_app.assert_not_called()
 
 
 @pytest.mark.parametrize("failure", ["forget", "close"])
-def test_cleanup_restores_application_after_failure(monkeypatch, failure):
+def test_cleanup_restores_application_after_failure(
+    monkeypatch, failure, isolated_services
+):
     monkeypatch.setenv("CRYPT9_TEST_REDIS_URL", "memory://")
     app = Mock()
     app.tasks = {collect_snapshot.name: Mock()}
@@ -113,7 +110,7 @@ def test_cleanup_restores_application_after_failure(monkeypatch, failure):
     restore_default = Mock()
     monkeypatch.setattr(celery_app, "set_current", restore_current)
     monkeypatch.setattr(celery_app, "set_default", restore_default)
-    fixture = worker_task.__wrapped__(monkeypatch)
+    fixture = worker_task.__wrapped__(monkeypatch, isolated_services)
     state = next(fixture)
     result = Mock()
     state.results.append(result)

@@ -1,9 +1,13 @@
+from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 from math import inf, isfinite, nextafter
 
 from rest_framework import serializers
 
+from collection import CryptoCollection
+
 from .models import CoinPrice, Snapshot
+from .snapshot_service import SNAPSHOT_SOURCES
 
 _PRICE_FILTER_ERRORS = {
     "invalid": "Введите конечное число.",
@@ -129,3 +133,61 @@ class MarketStatsSerializer(serializers.Serializer):
     max_price = serializers.FloatField(read_only=True, allow_null=True)
     avg_price = serializers.FloatField(read_only=True, allow_null=True)
     total_market_cap = serializers.FloatField(read_only=True, allow_null=True)
+
+
+class SnapshotTaskRequestSerializer(serializers.Serializer):
+    default_error_messages = {
+        "invalid": "Передайте JSON-объект с параметрами source и top.",
+        "null": "Передайте JSON-объект с параметрами source и top.",
+    }
+    source = serializers.ChoiceField(
+        choices=SNAPSHOT_SOURCES,
+        default="cmc",
+        error_messages={
+            "invalid_choice": "source должен быть coingecko или cmc.",
+            "null": "source не может быть null.",
+        },
+    )
+    top = serializers.IntegerField(
+        default=3,
+        error_messages={
+            "invalid": "top должен быть целым числом.",
+            "null": "top не может быть null.",
+            "max_string_length": "Значение top записано слишком длинной строкой.",
+        },
+    )
+
+    def to_internal_value(self, data):
+        if hasattr(data, "getlist"):
+            repeated = {
+                name: ["Параметр должен быть передан только один раз."]
+                for name in self.fields
+                if len(data.getlist(name)) > 1
+            }
+            if repeated:
+                raise serializers.ValidationError(repeated)
+            data = data.dict()
+        if isinstance(data, Mapping):
+            unknown = data.keys() - self.fields.keys()
+            if unknown:
+                raise serializers.ValidationError(
+                    {name: ["Неизвестный параметр."] for name in sorted(unknown)}
+                )
+        return super().to_internal_value(data)
+
+    def validate_top(self, value):
+        try:
+            CryptoCollection._validate_limit(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+        return value
+
+
+class TaskIdentifierSerializer(serializers.Serializer):
+    task_id = serializers.UUIDField(
+        error_messages={
+            "invalid": "task_id должен быть UUID.",
+            "required": "Передайте task_id.",
+            "null": "task_id не может быть null.",
+        },
+    )

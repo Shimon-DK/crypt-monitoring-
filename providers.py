@@ -62,8 +62,20 @@ def _catalog_contains_symbol(coins, symbol):
 
 
 class CryptoDataSource(ABC):
-    @abstractmethod
+    retry_requests = True
+
     def get_assets(self) -> list[CryptoAsset]:
+        """Получает монеты с локальными повторами или одной попыткой запроса."""
+        if self.retry_requests:
+            return self._get_assets_with_retry()
+        return self._get_assets()
+
+    @retry()
+    def _get_assets_with_retry(self) -> list[CryptoAsset]:
+        return self._get_assets()
+
+    @abstractmethod
+    def _get_assets(self) -> list[CryptoAsset]:
         pass
 
     @abstractmethod
@@ -81,17 +93,17 @@ class CoinGeckoProvider(CryptoDataSource):
         "&page=1"
     )
 
-    def __init__(self, api_key: str | None = None):
+    def __init__(self, api_key: str | None = None, *, retry_requests=True):
         self.api_key = api_key
+        self.retry_requests = retry_requests
 
     def symbol_exists(self, symbol: str) -> bool:
         headers = {"x-cg-demo-api-key": self.api_key} if self.api_key else {}
         coins = _load_catalog(self.CATALOG_URL, headers=headers)
         return _catalog_contains_symbol(coins, symbol.strip().upper())
 
-    @retry()
-    def get_assets(self) -> list[CryptoAsset]:
-        response = requests.get(self.URL, timeout=10)
+    def _get_assets(self) -> list[CryptoAsset]:
+        response = requests.get(self.URL, timeout=(3, 10))
         response.raise_for_status()
 
         coins = response.json()
@@ -115,8 +127,9 @@ class CoinMarketCapProvider(CryptoDataSource):
     CATALOG_URL = "https://pro-api.coinmarketcap.com/v1/cryptocurrency/map"
     CATALOG_PAGE_SIZE = 5000
 
-    def __init__(self, api_key: str):
+    def __init__(self, api_key: str, *, retry_requests=True):
         self.api_key = api_key
+        self.retry_requests = retry_requests
 
     def symbol_exists(self, symbol: str) -> bool:
         symbol = symbol.strip().upper()
@@ -150,8 +163,7 @@ class CoinMarketCapProvider(CryptoDataSource):
                 return False
             start += len(coins)
 
-    @retry()
-    def get_assets(self) -> list[CryptoAsset]:
+    def _get_assets(self) -> list[CryptoAsset]:
         headers = {
             "X-CMC_PRO_API_KEY": self.api_key,
         }
@@ -166,7 +178,7 @@ class CoinMarketCapProvider(CryptoDataSource):
             self.URL,
             headers=headers,
             params=params,
-            timeout=10,
+            timeout=(3, 10),
         )
 
         response.raise_for_status()

@@ -1,9 +1,18 @@
 import sqlite3
+from contextlib import nullcontext
+from unittest.mock import Mock
 
 import pytest
 
 from collection import CryptoCollection
 from models import CryptoAsset
+
+
+@pytest.fixture
+def snapshot_lease(monkeypatch):
+    lease = Mock(acquired=True)
+    monkeypatch.setattr("crypto.tasks.SnapshotLock", lambda: nullcontext(lease))
+    return lease
 
 
 @pytest.fixture(autouse=True)

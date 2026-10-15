@@ -19,7 +19,7 @@ def test_coingecko_get_assets_converts_api_response(coingecko_api_response):
     with patch("providers.requests.get", return_value=response) as mock_get:
         assets = CoinGeckoProvider().get_assets()
 
-    mock_get.assert_called_once_with(CoinGeckoProvider.URL, timeout=10)
+    mock_get.assert_called_once_with(CoinGeckoProvider.URL, timeout=(3, 10))
     response.raise_for_status.assert_called_once_with()
     response.json.assert_called_once_with()
     assert assets == [
@@ -52,7 +52,7 @@ def test_coinmarketcap_get_assets_converts_api_response(
         CoinMarketCapProvider.URL,
         headers={"X-CMC_PRO_API_KEY": api_key},
         params={"start": 1, "limit": 50, "convert": "USD"},
-        timeout=10,
+        timeout=(3, 10),
     )
     response.raise_for_status.assert_called_once_with()
     response.json.assert_called_once_with()

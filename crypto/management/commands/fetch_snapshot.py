@@ -1,39 +1,37 @@
-import requests
 from django.core.management.base import BaseCommand, CommandError
-from django.db import DatabaseError
+from kombu.exceptions import OperationalError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
-from crypto.snapshot_service import (
-    SNAPSHOT_SOURCES,
-    SnapshotSourceError,
-    collect_market_snapshot,
-)
-from service import NoDataForAnalysisError
+from crypto.snapshot_service import SNAPSHOT_SOURCES
+from crypto.tasks import collect_snapshot
 
 
 class Command(BaseCommand):
-    help = "Fetch market data and save a snapshot in PostgreSQL."
+    help = "Ставит сбор снимка рынка в очередь Celery."
 
     def add_arguments(self, parser):
         parser.add_argument(
             "--source",
             choices=SNAPSHOT_SOURCES,
             default="cmc",
-            help="Market data source (default: cmc).",
+            help="Источник рыночных данных, по умолчанию cmc.",
         )
 
     def handle(self, *args, **options):
+        source = options["source"]
+        if source not in SNAPSHOT_SOURCES:
+            raise CommandError("source должен быть coingecko или cmc")
         try:
-            result = collect_market_snapshot(source=options["source"], top=3)
-        except (SnapshotSourceError, NoDataForAnalysisError) as exc:
-            raise CommandError(str(exc)) from exc
-        except requests.exceptions.RequestException as exc:
-            raise CommandError("Не удалось получить данные из источника") from exc
-        except DatabaseError as exc:
-            raise CommandError("Не удалось сохранить снимок рынка") from exc
+            task = collect_snapshot.delay(source=source, top=3)
+        except (OperationalError, RedisError, OSError) as exc:
+            raise CommandError("Не удалось поставить сбор снимка в очередь.") from exc
+        except RuntimeError as exc:
+            if not isinstance(
+                exc.__cause__, (RedisConnectionError, RedisTimeoutError)
+            ):
+                raise
+            raise CommandError("Не удалось поставить сбор снимка в очередь.") from exc
 
-        self.stdout.write(
-            self.style.SUCCESS(
-                f"Snapshot {result['snapshot_id']}: "
-                f"сохранено монет {result['coins_count']}"
-            )
-        )
+        self.stdout.write(self.style.SUCCESS(f"Задача поставлена в очередь: {task.id}"))

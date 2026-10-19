@@ -1,5 +1,5 @@
+import os
 import time
-from contextlib import ExitStack
 from threading import Event, Lock
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,6 +11,7 @@ from celery.beat import ScheduleEntry, Scheduler
 from celery.contrib.testing.worker import start_worker
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db import connection
 from redis import Redis
 from redis.exceptions import LockNotOwnedError
 from rest_framework.test import APIClient
@@ -21,6 +22,7 @@ from crypto import snapshot_lock
 from crypto.models import CoinPrice, Snapshot
 from crypto.snapshot_lock import SnapshotLock
 from crypto.tasks import collect_snapshot
+from test_support.worker_process import worker_process
 
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -43,7 +45,7 @@ def real_redis(monkeypatch, isolated_redis_url):
 
 
 @pytest.fixture
-def workers(real_redis, isolated_services):
+def worker_app(real_redis, isolated_services):
     _, _, broker = real_redis
     backend = isolated_services.redis_url(1)
     app = Celery("lock-check", broker=broker, backend=backend, set_as_current=False)
@@ -55,14 +57,7 @@ def workers(real_redis, isolated_services):
     queues = ["crypt9-lock-" + uuid4().hex for _ in range(2)]
     results = []
     try:
-        with ExitStack() as stack:
-            for queue in queues:
-                stack.enter_context(start_worker(
-                    app, pool="solo", concurrency=1, queues=[queue],
-                    hostname=queue, perform_ping_check=False,
-                    loglevel="CRITICAL", shutdown_timeout=15,
-                ))
-            yield SimpleNamespace(task=task, queues=queues, results=results)
+        yield SimpleNamespace(task=task, queues=queues, results=results)
     finally:
         try:
             for result in results:
@@ -75,6 +70,36 @@ def workers(real_redis, isolated_services):
                 celery_app.set_default()
 
 
+@pytest.fixture
+def workers(worker_app):
+    with start_worker(
+        worker_app.task.app, pool="solo", concurrency=1, queues=worker_app.queues,
+        hostname=worker_app.queues[0], perform_ping_check=False,
+        loglevel="CRITICAL", shutdown_timeout=15,
+    ):
+        yield worker_app
+
+
+@pytest.fixture
+def parallel_workers(worker_app, real_redis, isolated_services):
+    _, key, _ = real_redis
+    with (
+        worker_process(
+            isolated_services, database=connection.settings_dict["NAME"],
+            queue=worker_app.queues[1], lock_key=key,
+        ) as child,
+        start_worker(
+            worker_app.task.app, pool="solo", concurrency=1,
+            queues=[worker_app.queues[0]], hostname=worker_app.queues[0],
+            perform_ping_check=False, loglevel="CRITICAL", shutdown_timeout=15,
+        ),
+    ):
+        worker_app.child = child
+        yield worker_app
+    assert child.process.returncode == 0
+    assert not child.forced
+
+
 def submit(workers, index):
     result = workers.task.apply_async(
         kwargs={"source": "coingecko"}, queue=workers.queues[index],
@@ -83,7 +108,7 @@ def submit(workers, index):
     return result
 
 
-def test_beat_and_api_workers_collect_once(workers, monkeypatch, assets):
+def test_beat_and_api_workers_collect_once(parallel_workers, monkeypatch, assets):
     entered = Event()
     finish = Event()
     mutex = Lock()
@@ -91,34 +116,36 @@ def test_beat_and_api_workers_collect_once(workers, monkeypatch, assets):
 
     def fetch(provider):
         with mutex:
-            calls.append(workers.task.request.hostname)
+            calls.append(parallel_workers.task.request.hostname)
         entered.set()
         assert finish.wait(20), "Проверка второго worker не завершилась"
         return assets
 
     monkeypatch.setattr("providers.CoinMarketCapProvider._get_assets", fetch)
     monkeypatch.setenv("COINMARKETCAP_API_KEY", "lock-test-key")
-    monkeypatch.setattr("crypto.views.collect_snapshot", workers.task)
-    monkeypatch.setattr("crypto.views.celery_app", workers.task.app)
-    workers.task.app.conf.task_default_queue = workers.queues[1]
+    assert parallel_workers.child.pid != os.getpid()
+    assert parallel_workers.child.process.poll() is None
+    monkeypatch.setattr("crypto.views.collect_snapshot", parallel_workers.task)
+    monkeypatch.setattr("crypto.views.celery_app", parallel_workers.task.app)
+    parallel_workers.task.app.conf.task_default_queue = parallel_workers.queues[1]
     user = get_user_model().objects.create_user(username="lock-staff", is_staff=True)
     api = APIClient()
     api.credentials(HTTP_AUTHORIZATION="Bearer " + str(AccessToken.for_user(user)))
-    scheduler = Scheduler(app=workers.task.app, lazy=True)
+    scheduler = Scheduler(app=parallel_workers.task.app, lazy=True)
     entry = ScheduleEntry(
-        name="collect-snapshot", task=workers.task.name,
+        name="collect-snapshot", task=parallel_workers.task.name,
         kwargs={"source": "cmc", "top": 3},
-        options={"queue": workers.queues[0]}, app=workers.task.app,
+        options={"queue": parallel_workers.queues[0]}, app=parallel_workers.task.app,
     )
     first = scheduler.apply_async(entry, advance=False)
-    workers.results.append(first)
+    parallel_workers.results.append(first)
     try:
         assert entered.wait(10), "Первый worker не начал сбор"
         response = api.post("/api/tasks/snapshots/", {}, format="json")
         assert response.status_code == 202
         task_id = response.json()["task_id"]
-        second = workers.task.app.AsyncResult(task_id)
-        workers.results.append(second)
+        second = parallel_workers.task.app.AsyncResult(task_id)
+        parallel_workers.results.append(second)
         assert second.get(timeout=10) == {
             "status": "skipped", "reason": "collection_in_progress",
         }

@@ -7,6 +7,7 @@ from uuid import UUID
 import pytest
 from celery import Celery
 from celery.result import AsyncResult
+from django.http import QueryDict
 from django.urls import resolve, reverse
 from kombu.exceptions import OperationalError
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -15,6 +16,7 @@ from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from config import celery_app
+from crypto.serializers import CoinPriceFilterSerializer, SnapshotTaskRequestSerializer
 
 
 TASK_ID = "64d5874d-1dd6-4a7d-89ab-20200c398da6"
@@ -106,6 +108,61 @@ def test_repeated_form_parameters_are_rejected(api_client, celery_boundary):
     )
 
     assert response.status_code == 400
+    celery_boundary.submit.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [0, -1, "0"])
+def test_top_minimum_keeps_error_contract(api_client, celery_boundary, value):
+    response = api_client.post(CREATE_URL, {"top": value}, format="json")
+
+    assert response.status_code == 400
+    assert response.json() == {"top": ["limit должен быть не меньше 1"]}
+    celery_boundary.submit.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "serializer_class, parameter",
+    [(SnapshotTaskRequestSerializer, "source"),
+     (SnapshotTaskRequestSerializer, "top"),
+     (CoinPriceFilterSerializer, "min_price"),
+     (CoinPriceFilterSerializer, "max_price")],
+)
+def test_querydict_repetitions_have_common_error(serializer_class, parameter):
+    data = QueryDict(f"{parameter}=1&{parameter}=2")
+    serializer = serializer_class(data=data)
+
+    assert not serializer.is_valid()
+    assert serializer.errors == {
+        parameter: ["Параметр должен быть передан только один раз."]
+    }
+
+
+@pytest.mark.parametrize(
+    "serializer_class, data, expected",
+    [(SnapshotTaskRequestSerializer, {"top": 1}, {"source": "cmc", "top": 1}),
+     (CoinPriceFilterSerializer, {"min_price": "0"}, {"min_price": 0.0})],
+)
+def test_mapping_getlist_attribute_is_not_treated_as_querydict(
+    serializer_class, data, expected
+):
+    class MappingWithGetlist(dict):
+        def getlist(self, name):
+            raise AssertionError("getlist допустим только для QueryDict")
+
+    serializer = serializer_class(data=MappingWithGetlist(data))
+
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.validated_data == expected
+
+
+def test_form_unknown_parameters_remain_rejected(api_client, celery_boundary):
+    response = api_client.post(
+        CREATE_URL, "top=1&unknown=1&unknown=2",
+        content_type="application/x-www-form-urlencoded",
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"unknown": ["Неизвестный параметр."]}
     celery_boundary.submit.assert_not_called()
 
 
@@ -473,6 +530,10 @@ def test_real_jwt_errors_keep_status_and_technical_fields(
     )
 
     assert response.status_code == (403 if mode == "nonstaff" else 401)
+    if mode == "nonstaff":
+        assert "WWW-Authenticate" not in response
+    else:
+        assert response["WWW-Authenticate"] == 'Bearer realm="api"'
     data = response.json()
     if mode == "nonstaff":
         assert data == {"detail": "Управление задачами доступно только сотрудникам."}

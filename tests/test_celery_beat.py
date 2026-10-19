@@ -24,23 +24,6 @@ def block_network(monkeypatch):
     monkeypatch.setattr("socket.socket.connect", reject_connection)
 
 
-@pytest.fixture
-def settings_environment(monkeypatch):
-    values = {
-        "DJANGO_SECRET_KEY": "beat-config-test",
-        "DJANGO_DEBUG": "False",
-        "EXCHANGE_PROVIDER": "coingecko",
-        "POSTGRES_DB": "unused",
-        "POSTGRES_USER": "unused",
-        "POSTGRES_PASSWORD": "unused",
-        "POSTGRES_HOST": "127.0.0.1",
-        "POSTGRES_PORT": "1",
-    }
-    for name, value in values.items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
-
-
 @pytest.mark.parametrize(
     "value, seconds",
     [(None, 1200), ("1200", 1200), ("60", 60), ("0.5", 0.5), (" 120 ", 120)],

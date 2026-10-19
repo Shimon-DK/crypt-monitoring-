@@ -184,6 +184,10 @@ class TaskAPIView(GenericAPIView):
             return self.service_unavailable()
         if isinstance(exc, DecodeError):
             return self.invalid_task_result()
+        self._localize_authentication_error(exc)
+        return super().handle_exception(exc)
+
+    def _localize_authentication_error(self, exc):
         if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
             if isinstance(exc, NotAuthenticated):
                 message = "Для доступа требуется авторизация по JWT."
@@ -197,7 +201,6 @@ class TaskAPIView(GenericAPIView):
                     item["message"] = ErrorDetail(message, code=exc.default_code)
             else:
                 exc.detail = ErrorDetail(message, code=exc.default_code)
-        return super().handle_exception(exc)
 
     def service_unavailable(self):
         return Response(

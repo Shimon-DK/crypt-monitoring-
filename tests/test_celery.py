@@ -23,20 +23,9 @@ SETTINGS_FILE = Path(__file__).resolve().parents[1] / "config" / "settings.py"
         ("redis://127.0.0.1:6380/2", "redis://127.0.0.1:6381/3"),
     ],
 )
-def test_redis_urls_use_environment_or_local_defaults(monkeypatch, broker, backend):
-    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
-    environment = {
-        "DJANGO_SECRET_KEY": "celery-config-test",
-        "DJANGO_DEBUG": "False",
-        "EXCHANGE_PROVIDER": "coingecko",
-        "POSTGRES_DB": "unused",
-        "POSTGRES_USER": "unused",
-        "POSTGRES_PASSWORD": "unused",
-        "POSTGRES_HOST": "127.0.0.1",
-        "POSTGRES_PORT": "1",
-    }
-    for name, value in environment.items():
-        monkeypatch.setenv(name, value)
+def test_redis_urls_use_environment_or_local_defaults(
+    settings_environment, monkeypatch, broker, backend
+):
     for name, value in (
         ("CELERY_BROKER_URL", broker),
         ("CELERY_RESULT_BACKEND", backend),

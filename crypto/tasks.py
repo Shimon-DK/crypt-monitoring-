@@ -6,6 +6,14 @@ from .snapshot_lock import SnapshotLock
 from .snapshot_service import collect_market_snapshot
 
 
+def _is_temporary(exc):
+    if isinstance(exc, (Timeout, ConnectionError)):
+        return True
+    if isinstance(exc, HTTPError) and exc.response is not None:
+        return exc.response.status_code == 429 or 500 <= exc.response.status_code <= 599
+    return False
+
+
 @shared_task
 def diagnostic_task():
     """Возвращает диагностический ответ без БД и внешних API."""
@@ -31,12 +39,8 @@ def collect_snapshot(self, source="cmc", top=3):
                 persistence_guard=lease.ensure_owned,
             )
     except (Timeout, ConnectionError, HTTPError) as exc:
-        if isinstance(exc, HTTPError):
-            response = exc.response
-            if response is None or not (
-                response.status_code == 429 or 500 <= response.status_code <= 599
-            ):
-                raise
+        if not _is_temporary(exc):
+            raise
         countdown = get_exponential_backoff_interval(
             factor=self.retry_backoff,
             retries=self.request.retries,

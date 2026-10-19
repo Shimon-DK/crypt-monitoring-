@@ -8,7 +8,7 @@ from django.db import DatabaseError, IntegrityError, OperationalError
 from rest_framework.exceptions import ValidationError as APIValidationError
 
 from crypto.models import CoinPrice, Snapshot
-from crypto.tasks import collect_snapshot
+from crypto.tasks import _is_temporary, collect_snapshot
 from providers import CoinGeckoProvider, CoinMarketCapProvider
 
 
@@ -19,6 +19,24 @@ def http_error(code):
     response = requests.Response()
     response.status_code = code
     return requests.exceptions.HTTPError("Ошибка HTTP", response=response)
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (requests.exceptions.Timeout(), True),
+        (requests.exceptions.ConnectionError(), True),
+        *[(http_error(code), True) for code in (429, 500, 599)],
+        *[(http_error(code), False) for code in (200, 400, 408, 499, 600)],
+        (requests.exceptions.HTTPError(), False),
+        (requests.exceptions.RequestException(), False),
+        (ValidationError("Некорректные данные"), False),
+        (DatabaseError(), False),
+        (RuntimeError(), False),
+    ],
+)
+def test_temporary_error_classification(error, expected):
+    assert _is_temporary(error) is expected
 
 
 @pytest.fixture

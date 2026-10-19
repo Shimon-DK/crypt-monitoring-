@@ -1,2 +1,10 @@
 -r requirements.txt
 django-debug-toolbar==8.0.0
+ruff==0.17.1
+mypy==2.3.0
+django-stubs==6.1.2
+django-stubs-ext==6.1.2
+djangorestframework-stubs==3.18.1
+pre-commit==4.7.0
+celery-types==0.26.0
+types-psycopg2==2.9.21.20261008

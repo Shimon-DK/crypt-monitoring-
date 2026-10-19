@@ -7,9 +7,10 @@ from unittest.mock import Mock
 
 import pytest
 from celery import Celery
+from celery.backends.redis import RedisBackend
 from django.conf import settings
+from kombu.transport.redis import Channel
 from redis.exceptions import ConnectionError as RedisConnectionError
-
 
 SETTINGS_FILE = Path(__file__).resolve().parents[1] / "config" / "settings.py"
 
@@ -71,6 +72,7 @@ with (
 """
     environment = os.environ.copy()
     environment["DJANGO_SETTINGS_MODULE"] = "config.settings"
+    environment["PYTHON_DOTENV_DISABLED"] = "1"
     result = subprocess.run(
         [sys.executable, "-B", "-c", script],
         cwd=SETTINGS_FILE.parents[1],
@@ -107,13 +109,18 @@ def test_redis_limits_reach_installed_backend_and_transport(monkeypatch):
     monkeypatch.setattr("kombu.utils.functional.sleep", lambda seconds: None)
     app = Celery("redis-limits", fixups=[], set_as_current=False)
     app.config_from_object("django.conf:settings", namespace="CELERY")
-    app.conf.broker_url = "redis://127.0.0.1:1/0"
-    app.conf.result_backend = "redis://127.0.0.1:1/1"
+    app.conf.update(
+        broker_url="redis://127.0.0.1:1/0",
+        result_backend="redis://127.0.0.1:1/1",
+    )
     try:
         backend = app.backend
-        assert backend.connparams["socket_connect_timeout"] == 2
-        assert backend.connparams["socket_timeout"] == 3
-        assert backend.connparams["retry_on_timeout"] is False
+        assert isinstance(backend, RedisBackend)
+        # celery-types не описывает параметры подключения RedisBackend.
+        connparams: dict[str, object] = getattr(backend, "connparams")
+        assert connparams["socket_connect_timeout"] == 2
+        assert connparams["socket_timeout"] == 3
+        assert connparams["retry_on_timeout"] is False
         assert backend.retry_policy["max_retries"] == 1
         assert backend.retry_policy["interval_start"] == 0.2
         assert backend.retry_policy["interval_step"] == 0
@@ -129,11 +136,14 @@ def test_redis_limits_reach_installed_backend_and_transport(monkeypatch):
             assert connection.connect_timeout == 2
             assert connection._extract_failover_opts()["max_retries"] == 1
             channel = connection.default_channel
+            assert isinstance(channel, Channel)
             parameters = channel.client.connection_pool.connection_kwargs
             assert parameters["socket_connect_timeout"] == 2
             assert parameters["socket_timeout"] == 3
             assert parameters["retry_on_timeout"] is False
-            redis_connection = channel.connection_class(**parameters)
+            connection_class = channel.connection_class
+            assert connection_class is not None
+            redis_connection = connection_class(**parameters)
             assert redis_connection.retry._retries == 0
         backend_pool = backend.client.connection_pool
         redis_connection = backend_pool.connection_class(

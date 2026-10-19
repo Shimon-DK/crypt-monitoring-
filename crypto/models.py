@@ -7,7 +7,7 @@ from django.utils import timezone
 class Snapshot(models.Model):
     created_at = models.DateTimeField(default=timezone.now)
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"Snapshot {self.pk}"
 
 
@@ -24,7 +24,7 @@ class CoinPrice(models.Model):
     total_volume = models.FloatField()
     market_cap = models.FloatField()
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.symbol
 
     class Meta:

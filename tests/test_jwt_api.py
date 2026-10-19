@@ -36,8 +36,10 @@ def token_pair(api_client, user, credentials):
 def test_token_routes_use_standard_views():
     assert reverse("token_obtain_pair") == "/api/token/"
     assert reverse("token_refresh") == "/api/token/refresh/"
-    assert resolve("/api/token/").func.view_class is TokenObtainPairView
-    assert resolve("/api/token/refresh/").func.view_class is TokenRefreshView
+    assert getattr(resolve("/api/token/").func, "view_class") is TokenObtainPairView
+    assert (
+        getattr(resolve("/api/token/refresh/").func, "view_class") is TokenRefreshView
+    )
 
 
 def test_valid_credentials_return_access_and_refresh(token_pair, user):
@@ -85,7 +87,9 @@ def test_refresh_returns_new_access_without_rotation(api_client, token_pair, use
     "overrides",
     [{"password": "НеверныйПароль"}, {"username": "missing_user"}],
 )
-def test_invalid_credentials_do_not_return_tokens(api_client, user, credentials, overrides):
+def test_invalid_credentials_do_not_return_tokens(
+    api_client, user, credentials, overrides
+):
     response = api_client.post("/api/token/", credentials | overrides, format="json")
 
     assert response.status_code == 401
@@ -113,7 +117,8 @@ def test_invalid_refresh_is_rejected(api_client, token_pair, kind):
     elif kind == "expired":
         refresh = RefreshToken(token_pair["refresh"])
         refresh.set_exp(
-            from_time=refresh.current_time - timedelta(days=2), lifetime=timedelta(days=1)
+            from_time=refresh.current_time - timedelta(days=2),
+            lifetime=timedelta(days=1),
         )
         token = str(refresh)
     else:

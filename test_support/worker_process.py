@@ -11,15 +11,20 @@ from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 from types import SimpleNamespace
+from typing import TextIO, cast
 from unittest.mock import patch
 
 from test_support import isolation
 from test_support.process_tree import process_tree
 
-
 ROOT = Path(__file__).resolve().parents[1]
 PROOF_FIELDS = {
-    "nonce", "password", "database", "network_id", "containers", "ports",
+    "nonce",
+    "password",
+    "database",
+    "network_id",
+    "containers",
+    "ports",
 }
 
 
@@ -52,7 +57,8 @@ def verified_services(configuration):
 
     context = json.loads(isolation.docker("context", "inspect"))[0]
     for endpoint in (
-        context["Endpoints"]["docker"]["Host"], os.environ.get("DOCKER_HOST"),
+        context["Endpoints"]["docker"]["Host"],
+        os.environ.get("DOCKER_HOST"),
     ):
         require(not endpoint or endpoint.startswith(("npipe:////./pipe/", "unix:///")))
     services.verify()
@@ -103,12 +109,17 @@ def run_worker(configuration):
         from crypto.tasks import collect_snapshot
 
         app = Celery(
-            "lock-process", broker=services.redis_url(0),
-            backend=services.redis_url(1), set_as_current=False,
+            "lock-process",
+            broker=services.redis_url(0),
+            backend=services.redis_url(1),
+            set_as_current=False,
         )
         app.conf.update(
-            accept_content=["json"], task_serializer="json", result_serializer="json",
-            worker_hijack_root_logger=False, worker_enable_remote_control=False,
+            accept_content=["json"],
+            task_serializer="json",
+            result_serializer="json",
+            worker_hijack_root_logger=False,
+            worker_enable_remote_control=False,
         )
         require(collect_snapshot.name in app.tasks)
         try:
@@ -120,9 +131,14 @@ def run_worker(configuration):
                 patch("providers.CoinGeckoProvider._get_assets", reject_provider),
                 patch("providers.CoinMarketCapProvider._get_assets", reject_provider),
                 start_worker(
-                    app, pool="solo", concurrency=1, queues=[configuration["queue"]],
-                    hostname=configuration["queue"], perform_ping_check=False,
-                    loglevel="CRITICAL", shutdown_timeout=15,
+                    app,
+                    pool="solo",
+                    concurrency=1,
+                    queues=[configuration["queue"]],
+                    hostname=configuration["queue"],
+                    perform_ping_check=False,
+                    loglevel="CRITICAL",
+                    shutdown_timeout=15,
                 ),
             ):
                 print(json.dumps({"ready": True, "pid": os.getpid()}), flush=True)
@@ -136,9 +152,20 @@ def run_worker(configuration):
 def child_environment():
     # Переносим только настройки ОС и Docker, без рабочего окружения приложения.
     allowed = {
-        "SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP", "HOME", "USERPROFILE",
-        "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA", "DOCKER_HOST",
-        "DOCKER_CONTEXT", "DOCKER_CONFIG",
+        "SYSTEMROOT",
+        "WINDIR",
+        "PATH",
+        "TEMP",
+        "TMP",
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
     }
     values = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     values.update(PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
@@ -200,43 +227,63 @@ def close_output(process, reader):
 
 @contextmanager
 def worker_process(
-    services, *, database, queue, lock_key, startup_timeout=30, shutdown_timeout=20,
+    services,
+    *,
+    database,
+    queue,
+    lock_key,
+    startup_timeout=30,
+    shutdown_timeout=20,
 ):
     """Передает конфигурацию через pipe и завершает собственное дерево процессов."""
     configuration = {
         "proof": {name: getattr(services, name) for name in PROOF_FIELDS},
-        "database": database, "queue": queue, "lock_key": lock_key,
+        "database": database,
+        "queue": queue,
+        "lock_key": lock_key,
     }
     # Обходим Windows redirector, сохраняя окружение .venv и управляемый PID.
-    executable = sys._base_executable if os.name == "nt" else sys.executable
+    # Приватный путь CPython не объявлен в typeshed.
+    executable = getattr(sys, "_base_executable") if os.name == "nt" else sys.executable
     tree = process_tree()
     process = reader = None
     try:
         process = subprocess.Popen(
             [executable, "-B", "-m", "test_support.worker_process"],
-            cwd=ROOT, env=child_environment(), stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-            encoding="utf-8", **tree.popen_options,
+            cwd=ROOT,
+            env=child_environment(),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            **tree.popen_options,
         )
         state = SimpleNamespace(process=process, pid=process.pid, forced=False)
         # Без конфигурации worker еще не может запустить Docker CLI.
         tree.attach(process)
-        messages = Queue()
+        messages: Queue[object] = Queue()
         reader = Thread(
-            target=read_messages, args=(process.stdout, messages), daemon=True,
+            target=read_messages,
+            args=(process.stdout, messages),
+            daemon=True,
             name="crypt9-worker-output-" + str(process.pid),
         )
         reader.start()
-        process.stdin.write(json.dumps(configuration) + "\n")
-        process.stdin.flush()
+        # stdin=PIPE и text=True гарантируют текстовый поток.
+        cast(TextIO, process.stdin).write(json.dumps(configuration) + "\n")
+        cast(TextIO, process.stdin).flush()
         try:
             ready = messages.get(timeout=startup_timeout)
         except Empty:
             raise RuntimeError("Дочерний worker не подтвердил готовность") from None
         if isinstance(ready, dict) and "error_type" in ready:
             raise RuntimeError(
-                "Запуск дочернего worker отклонен: " + ready["error_type"]
-                + " (" + ", ".join(ready["locations"]) + ")"
+                "Запуск дочернего worker отклонен: "
+                + ready["error_type"]
+                + " ("
+                + ", ".join(ready["locations"])
+                + ")"
             )
         require(ready == {"ready": True, "pid": process.pid})
         yield state
@@ -251,11 +298,16 @@ def worker_process(
                     state.forced = stop_process(process, shutdown_timeout, tree)
                 else:
                     process.kill()
-                    process.stdin.close()
+                    cast(TextIO, process.stdin).close()
     require(not state.forced and process.returncode == 0)
-    require(messages.get(timeout=1) == {
-        "stopped": True, "provider_calls": 0, "http_calls": 0,
-    })
+    require(
+        messages.get(timeout=1)
+        == {
+            "stopped": True,
+            "provider_calls": 0,
+            "http_calls": 0,
+        }
+    )
 
 
 def main():
@@ -266,12 +318,19 @@ def main():
     except Exception as exc:
         # Не раскрываем содержимое конфигурации и исключений с учетными данными.
         frames = traceback.extract_tb(exc.__traceback__)[-3:]
-        print(json.dumps({
-            "error": "Запуск дочернего worker запрещен",
-            "error_type": type(exc).__name__,
-            "locations": [Path(frame.filename).name + ":" + str(frame.lineno)
-                          for frame in frames],
-        }), flush=True)
+        print(
+            json.dumps(
+                {
+                    "error": "Запуск дочернего worker запрещен",
+                    "error_type": type(exc).__name__,
+                    "locations": [
+                        Path(frame.filename).name + ":" + str(frame.lineno)
+                        for frame in frames
+                    ],
+                }
+            ),
+            flush=True,
+        )
         return 1
     return 0
 

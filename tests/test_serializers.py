@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Protocol, cast
 
 import pytest
@@ -21,9 +21,7 @@ class SnapshotWithPrices(Protocol):
 
 @pytest.fixture
 def snapshot():
-    return Snapshot.objects.create(
-        created_at=datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
-    )
+    return Snapshot.objects.create(created_at=datetime(2026, 10, 6, 12, 0, tzinfo=UTC))
 
 
 @pytest.fixture
@@ -141,8 +139,7 @@ def test_history_serializer_uses_loaded_snapshot_without_queries(
     assert [row["id"] for row in data] == [coin.pk for coin in coins]
     assert [row["snapshot"] for row in data] == [coin.snapshot_id for coin in coins]
     assert [row["created_at"] for row in data] == [
-        coin.snapshot.created_at.isoformat().replace("+00:00", "Z")
-        for coin in coins
+        coin.snapshot.created_at.isoformat().replace("+00:00", "Z") for coin in coins
     ]
 
 
@@ -158,13 +155,10 @@ def test_nested_prices_are_read_only_and_cannot_change_related_rows(
     snapshot, coin_price_factory
 ):
     coin = coin_price_factory(snapshot)
-    serializer = cast(
-        SnapshotDetailSerializer,
-        SnapshotDetailSerializer(
-            snapshot,
-            data={"prices": [{"id": coin.pk, "symbol": "ETH", "price": -1.0}]},
-            partial=True,
-        ),
+    serializer = SnapshotDetailSerializer(
+        snapshot,
+        data={"prices": [{"id": coin.pk, "symbol": "ETH", "price": -1.0}]},
+        partial=True,
     )
 
     assert serializer.fields["prices"].read_only is True

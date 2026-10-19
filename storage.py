@@ -1,19 +1,46 @@
+from __future__ import annotations
+
 import json
 import sqlite3
 from abc import ABC, abstractmethod
+from os import PathLike
+from typing import TYPE_CHECKING, TypedDict, cast
+
+if TYPE_CHECKING:
+    from service import AnalysisResult, AssetChange
+
+
+class SnapshotRow(TypedDict):
+    id: int
+    created_at: str
+
+
+class PriceHistoryRow(TypedDict):
+    snapshot_id: int
+    created_at: str
+    symbol: str
+    price: float
+
+
+class SnapshotComparisonRow(TypedDict):
+    name: str
+    symbol: str
+    first_price: float | None
+    second_price: float | None
+    price_change: float | None
 
 
 class BaseStorage(ABC):
     @abstractmethod
-    def save(self, results: dict) -> None:
+    def save(self, results: AnalysisResult) -> None:
         pass
 
 
 class JsonStorage(BaseStorage):
-    def __init__(self, file_path: str):
+    def __init__(self, file_path: str | PathLike[str]) -> None:
         self.file_path = file_path
 
-    def save(self, results: dict) -> None:
+    def save(self, results: AnalysisResult) -> None:
         with open(
             self.file_path,
             "w",
@@ -28,7 +55,7 @@ class JsonStorage(BaseStorage):
 
 
 class SqliteStorage(BaseStorage):
-    def __init__(self, connection: sqlite3.Connection):
+    def __init__(self, connection: sqlite3.Connection) -> None:
         self.connection = connection
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys = ON")
@@ -68,7 +95,7 @@ class SqliteStorage(BaseStorage):
     def close(self) -> None:
         self.connection.close()
 
-    def save(self, results: dict) -> None:
+    def save(self, results: AnalysisResult) -> None:
         with self.connection:
             cursor = self.connection.execute(
                 "INSERT INTO snapshots (created_at) VALUES (?)",
@@ -95,17 +122,21 @@ class SqliteStorage(BaseStorage):
                 ),
             )
 
-    def _fetch_all(self, query: str, parameters: tuple = ()) -> list[dict]:
+    def _fetch_all(
+        self,
+        query: str,
+        parameters: tuple[str | int | float | bytes | None, ...] = (),
+    ) -> list[dict[str, object]]:
         cursor = self.connection.execute(query, parameters)
         return [dict(row) for row in cursor.fetchall()]
 
-    def list_snapshots(self) -> list[dict]:
-        return self._fetch_all(
-            "SELECT id, created_at FROM snapshots ORDER BY id"
-        )
+    def list_snapshots(self) -> list[SnapshotRow]:
+        # Состав и типы строки задаются схемой и проекцией SQL.
+        rows = self._fetch_all("SELECT id, created_at FROM snapshots ORDER BY id")
+        return cast(list[SnapshotRow], rows)
 
-    def price_history(self, symbol: str) -> list[dict]:
-        return self._fetch_all(
+    def price_history(self, symbol: str) -> list[PriceHistoryRow]:
+        rows = self._fetch_all(
             """
             SELECT snapshots.id AS snapshot_id, snapshots.created_at,
                    coin_prices.symbol, coin_prices.price
@@ -116,9 +147,12 @@ class SqliteStorage(BaseStorage):
             """,
             (symbol,),
         )
+        return cast(list[PriceHistoryRow], rows)
 
-    def compare_snapshots(self, first_id: int, second_id: int) -> list[dict]:
-        return self._fetch_all(
+    def compare_snapshots(
+        self, first_id: int, second_id: int
+    ) -> list[SnapshotComparisonRow]:
+        rows = self._fetch_all(
             """
             WITH first AS (
                 SELECT * FROM coin_prices WHERE snapshot_id = ?
@@ -144,11 +178,12 @@ class SqliteStorage(BaseStorage):
             """,
             (first_id, second_id),
         )
+        return cast(list[SnapshotComparisonRow], rows)
 
-    def _top_changes(self, limit: int, direction: str) -> list[dict]:
+    def _top_changes(self, limit: int, direction: str) -> list[AssetChange]:
         directions = {"gainers": "DESC", "losers": "ASC"}
         order = directions[direction]
-        return self._fetch_all(
+        rows = self._fetch_all(
             f"""
             SELECT name, symbol, change_24h
             FROM coin_prices
@@ -158,9 +193,10 @@ class SqliteStorage(BaseStorage):
             """,
             (limit,),
         )
+        return cast("list[AssetChange]", rows)
 
-    def top_gainers(self, limit: int = 5) -> list[dict]:
+    def top_gainers(self, limit: int = 5) -> list[AssetChange]:
         return self._top_changes(limit, "gainers")
 
-    def top_losers(self, limit: int = 5) -> list[dict]:
+    def top_losers(self, limit: int = 5) -> list[AssetChange]:
         return self._top_changes(limit, "losers")

@@ -239,11 +239,15 @@ def test_remove_deletes_only_requested_own_item(user, other_user):
     retained = WatchlistItem.objects.create(user=user, symbol="ETH")
     other = WatchlistItem.objects.create(user=other_user, symbol="BTC")
 
-    result = remove_watchlist_item(user=user, item_id=removed.pk)
+    # Проверяем runtime-контракт None, хотя mypy запрещает сохранять void-результат.
+    result = remove_watchlist_item(  # type: ignore[func-returns-value]
+        user=user, item_id=removed.pk
+    )
 
     assert result is None
     assert set(WatchlistItem.objects.values_list("pk", flat=True)) == {
-        retained.pk, other.pk
+        retained.pk,
+        other.pk,
     }
 
 

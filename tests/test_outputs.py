@@ -7,6 +7,7 @@ import pytest
 from rich.console import Console
 
 from outputs import ConsoleOutput, CsvOutput, JsonOutput, ReportOutput
+from service import AnalysisResult
 from storage import JsonStorage
 
 
@@ -33,7 +34,7 @@ def test_outputs_implement_report_output_interface(output_factory, tmp_path):
     assert callable(output.generate)
 
 
-def test_console_output_contains_report_data(report_results):
+def test_console_output_contains_report_data(report_results: AnalysisResult) -> None:
     buffer = io.StringIO()
     console = Console(
         file=buffer,
@@ -43,7 +44,7 @@ def test_console_output_contains_report_data(report_results):
     )
     output = ConsoleOutput(console)
 
-    console_results = {
+    console_results: AnalysisResult = {
         **report_results,
         "top_gainers": report_results["top_gainers"][:1],
         "top_losers": report_results["top_losers"][:1],

@@ -17,7 +17,6 @@ from crypto.models import CoinPrice, Snapshot
 from crypto.tasks import collect_snapshot
 from test_support.isolation import IsolationError
 
-
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
@@ -34,7 +33,9 @@ def worker_task(monkeypatch, isolated_services):
         monkeypatch.setattr(settings, "CELERY_SNAPSHOT_LOCK_URL", broker)
     app = Celery("retry-check", broker=broker, backend=backend, set_as_current=False)
     app.conf.update(
-        accept_content=["json"], task_serializer="json", result_serializer="json",
+        accept_content=["json"],
+        task_serializer="json",
+        result_serializer="json",
         worker_hijack_root_logger=False,
     )
     task = app.tasks[collect_snapshot.name]
@@ -44,8 +45,13 @@ def worker_task(monkeypatch, isolated_services):
     state = SimpleNamespace(task=task, queue="crypt9-retry-" + uuid4().hex, results=[])
     try:
         with start_worker(
-            app, pool="solo", concurrency=1, queues=[state.queue],
-            perform_ping_check=False, loglevel="CRITICAL", shutdown_timeout=15,
+            app,
+            pool="solo",
+            concurrency=1,
+            queues=[state.queue],
+            perform_ping_check=False,
+            loglevel="CRITICAL",
+            shutdown_timeout=15,
         ):
             yield state
     finally:
@@ -92,7 +98,8 @@ def test_invalid_redis_url_is_rejected_before_worker(
     monkeypatch.setattr(__name__ + ".Celery", create_app)
 
     with pytest.raises(IsolationError):
-        next(worker_task.__wrapped__(monkeypatch, isolated_services))
+        # Pytest сохраняет функцию фикстуры динамически, без атрибута в stubs.
+        next(getattr(worker_task, "__wrapped__")(monkeypatch, isolated_services))
 
     create_app.assert_not_called()
 
@@ -110,7 +117,7 @@ def test_cleanup_restores_application_after_failure(
     restore_default = Mock()
     monkeypatch.setattr(celery_app, "set_current", restore_current)
     monkeypatch.setattr(celery_app, "set_default", restore_default)
-    fixture = worker_task.__wrapped__(monkeypatch, isolated_services)
+    fixture = getattr(worker_task, "__wrapped__")(monkeypatch, isolated_services)
     state = next(fixture)
     result = Mock()
     state.results.append(result)

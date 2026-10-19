@@ -35,7 +35,9 @@ def collect_snapshot(self, source="cmc", top=3):
             if not lease.acquired:
                 return {"status": "skipped", "reason": "collection_in_progress"}
             return collect_market_snapshot(
-                source=source, top=top, retry_requests=False,
+                source=source,
+                top=top,
+                retry_requests=False,
                 persistence_guard=lease.ensure_owned,
             )
     except (Timeout, ConnectionError, HTTPError) as exc:

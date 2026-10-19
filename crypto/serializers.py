@@ -1,14 +1,20 @@
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from decimal import Decimal, InvalidOperation
 from math import inf, isfinite, nextafter
+from typing import TYPE_CHECKING, cast
+from uuid import UUID
 
 from django.http import QueryDict
 from rest_framework import serializers
 
-from .models import CoinPrice, Snapshot
+from .models import CoinPrice, Snapshot, WatchlistItem
+from .services import MarketStats
 from .snapshot_service import SNAPSHOT_SOURCES
 
-_PRICE_FILTER_ERRORS = {
+if TYPE_CHECKING:
+    from django_stubs_ext import StrOrPromise
+
+_PRICE_FILTER_ERRORS: dict[str, "StrOrPromise"] = {
     "invalid": "Введите конечное число.",
     "min_value": "Значение должно быть не меньше 0.",
     "max_string_length": "Число записано слишком длинной строкой.",
@@ -17,7 +23,7 @@ _PRICE_FILTER_ERRORS = {
 }
 
 
-def _validate_unique_parameters(data, field_names):
+def _validate_unique_parameters(data: object, field_names: Iterable[str]) -> None:
     if isinstance(data, QueryDict):
         repeated = {
             name: ["Параметр должен быть передан только один раз."]
@@ -29,7 +35,8 @@ def _validate_unique_parameters(data, field_names):
 
 
 class _PriceBoundaryField(serializers.FloatField):
-    def to_internal_value(self, data):
+    # DRF описывает FloatField через float, здесь Decimal сохраняет точность границ.
+    def to_internal_value(self, data: object) -> Decimal:  # type: ignore[override]
         if isinstance(data, str) and len(data) > self.MAX_STRING_LENGTH:
             self.fail("max_string_length")
         try:
@@ -45,7 +52,7 @@ class _PriceBoundaryField(serializers.FloatField):
         return value
 
 
-class CoinPriceFilterSerializer(serializers.Serializer):
+class CoinPriceFilterSerializer(serializers.Serializer[dict[str, float]]):
     min_price = _PriceBoundaryField(
         required=False, min_value=0, error_messages=_PRICE_FILTER_ERRORS
     )
@@ -53,14 +60,15 @@ class CoinPriceFilterSerializer(serializers.Serializer):
         required=False, min_value=0, error_messages=_PRICE_FILTER_ERRORS
     )
 
-    def to_internal_value(self, data):
+    def to_internal_value(self, data: object) -> dict[str, Decimal]:
         _validate_unique_parameters(data, self.fields)
         if isinstance(data, QueryDict):
             # Преобразуем параметры в словарь, чтобы DRF проверял пустые значения.
-            data = {name: data[name] for name in self.fields if name in data}
-        return super().to_internal_value(data)
+            data = {name: data[name] for name in self.fields.keys() if name in data}
+        # DRF возвращает Any; оба объявленных поля преобразуют значения в Decimal.
+        return cast(dict[str, Decimal], super().to_internal_value(data))
 
-    def validate(self, attrs):
+    def validate(self, attrs: dict[str, Decimal]) -> dict[str, float]:
         min_price = attrs.get("min_price")
         max_price = attrs.get("max_price")
         if min_price is not None and max_price is not None and min_price > max_price:
@@ -80,7 +88,7 @@ class CoinPriceFilterSerializer(serializers.Serializer):
         return bounds
 
 
-class CoinPriceSerializer(serializers.ModelSerializer):
+class CoinPriceSerializer(serializers.ModelSerializer[CoinPrice]):
     class Meta:
         model = CoinPrice
         fields = (
@@ -94,7 +102,7 @@ class CoinPriceSerializer(serializers.ModelSerializer):
         )
 
 
-class CoinHistorySerializer(serializers.ModelSerializer):
+class CoinHistorySerializer(serializers.ModelSerializer[CoinPrice]):
     created_at = serializers.DateTimeField(source="snapshot.created_at", read_only=True)
 
     class Meta:
@@ -112,13 +120,13 @@ class CoinHistorySerializer(serializers.ModelSerializer):
         )
 
 
-class SnapshotListSerializer(serializers.ModelSerializer):
+class SnapshotListSerializer(serializers.ModelSerializer[Snapshot]):
     class Meta:
         model = Snapshot
         fields = ("id", "created_at")
 
 
-class SnapshotDetailSerializer(serializers.ModelSerializer):
+class SnapshotDetailSerializer(serializers.ModelSerializer[Snapshot]):
     prices = CoinPriceSerializer(many=True, read_only=True)
 
     class Meta:
@@ -126,25 +134,26 @@ class SnapshotDetailSerializer(serializers.ModelSerializer):
         fields = ("id", "created_at", "prices")
 
 
-class WatchlistItemSerializer(serializers.Serializer):
+class WatchlistItemSerializer(serializers.Serializer[WatchlistItem]):
     id = serializers.IntegerField(read_only=True)
     # Исходный тип и пробелы сохраняются для проверки symbol в сервисе.
     symbol = serializers.JSONField(allow_null=True)
 
 
-class MarketStatsSerializer(serializers.Serializer):
+class MarketStatsSerializer(serializers.Serializer[MarketStats]):
     min_price = serializers.FloatField(read_only=True, allow_null=True)
     max_price = serializers.FloatField(read_only=True, allow_null=True)
     avg_price = serializers.FloatField(read_only=True, allow_null=True)
     total_market_cap = serializers.FloatField(read_only=True, allow_null=True)
 
 
-class SnapshotTaskRequestSerializer(serializers.Serializer):
+class SnapshotTaskRequestSerializer(serializers.Serializer[dict[str, str | int]]):
     default_error_messages = {
         "invalid": "Передайте JSON-объект с параметрами source и top.",
         "null": "Передайте JSON-объект с параметрами source и top.",
     }
-    source = serializers.ChoiceField(
+    # DRF metaclass забирает поле; stubs видят конфликт с Field.source.
+    source = serializers.ChoiceField(  # type: ignore[assignment]
         choices=SNAPSHOT_SOURCES,
         default="cmc",
         error_messages={
@@ -163,7 +172,7 @@ class SnapshotTaskRequestSerializer(serializers.Serializer):
         },
     )
 
-    def to_internal_value(self, data):
+    def to_internal_value(self, data: object) -> dict[str, str | int]:
         _validate_unique_parameters(data, self.fields)
         if isinstance(data, QueryDict):
             data = data.dict()
@@ -173,10 +182,11 @@ class SnapshotTaskRequestSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {name: ["Неизвестный параметр."] for name in sorted(unknown)}
                 )
-        return super().to_internal_value(data)
+        # ChoiceField и IntegerField фиксируют типы успешно разобранных значений.
+        return cast(dict[str, str | int], super().to_internal_value(data))
 
 
-class TaskIdentifierSerializer(serializers.Serializer):
+class TaskIdentifierSerializer(serializers.Serializer[dict[str, UUID]]):
     task_id = serializers.UUIDField(
         error_messages={
             "invalid": "task_id должен быть UUID.",

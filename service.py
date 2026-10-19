@@ -1,7 +1,37 @@
 from datetime import datetime
+from typing import TypedDict
 
 from collection import CryptoCollection
+from models import CryptoAsset
 from providers import CryptoDataSource
+
+
+class AssetChange(TypedDict):
+    name: str
+    symbol: str
+    change_24h: float
+
+
+class CoinResult(AssetChange):
+    total_volume: float
+    market_cap: float
+    price: float
+
+
+class HighestVolume(TypedDict):
+    name: str
+    symbol: str
+    volume_usd: float
+
+
+class AnalysisResult(TypedDict):
+    generated_at: str
+    coins: list[CoinResult]
+    total_coins_analyzed: int
+    total_market_cap_usd: float
+    top_gainers: list[AssetChange]
+    top_losers: list[AssetChange]
+    highest_volume: HighestVolume
 
 
 class NoDataForAnalysisError(Exception):
@@ -9,22 +39,20 @@ class NoDataForAnalysisError(Exception):
 
 
 class CryptoAnalysisService:
-    def __init__(self, provider: CryptoDataSource):
+    def __init__(self, provider: CryptoDataSource) -> None:
         self.provider = provider
 
-    def run(self, top: int) -> dict:
+    def run(self, top: int) -> AnalysisResult:
         assets = self.provider.get_assets()
         if not assets:
-            raise NoDataForAnalysisError(
-                "Провайдер не вернул монеты для анализа"
-            )
+            raise NoDataForAnalysisError("Провайдер не вернул монеты для анализа")
 
         collection = CryptoCollection(assets)
         gainers = collection.top_gainers(top)
         losers = collection.top_losers(top)
         highest_volume = collection.highest_volume()
 
-        def change_result(asset):
+        def change_result(asset: CryptoAsset) -> AssetChange:
             return {
                 "name": asset.name,
                 "symbol": asset.symbol,

@@ -21,6 +21,7 @@ def test_toolbar_is_only_loaded_in_explicit_local_debug_mode(debug, flag, test_m
         DJANGO_DEBUG=str(debug),
         POSTGRES_DB="test_crypt_monitoring",
         TOOLBAR_TEST_MODE=test_mode,
+        PYTHON_DOTENV_DISABLED="1",
     )
     environment.pop("PYTEST_VERSION", None)
     environment.pop("DJANGO_DEBUG_TOOLBAR", None)
@@ -50,12 +51,22 @@ with connection.execute_wrapper(reject_sql):
     print(json.dumps({
         'enabled': settings.DEBUG_TOOLBAR_ENABLED,
         'app': 'debug_toolbar' in settings.INSTALLED_APPS,
-        'middleware': 'debug_toolbar.middleware.DebugToolbarMiddleware' in settings.MIDDLEWARE,
-        'middleware_position': settings.MIDDLEWARE.index('debug_toolbar.middleware.DebugToolbarMiddleware') if settings.DEBUG_TOOLBAR_ENABLED else None,
+        'middleware': (
+            'debug_toolbar.middleware.DebugToolbarMiddleware' in settings.MIDDLEWARE
+        ),
+        'middleware_position': (
+            settings.MIDDLEWARE.index('debug_toolbar.middleware.DebugToolbarMiddleware')
+            if settings.DEBUG_TOOLBAR_ENABLED else None
+        ),
         'url': url,
-        'imported': any(name == 'debug_toolbar' or name.startswith('debug_toolbar.') for name in sys.modules),
+        'imported': any(
+            name == 'debug_toolbar' or name.startswith('debug_toolbar.')
+            for name in sys.modules
+        ),
         'internal_ips': settings.INTERNAL_IPS,
-        'store': getattr(settings, 'DEBUG_TOOLBAR_CONFIG', {}).get('TOOLBAR_STORE_CLASS'),
+        'store': getattr(settings, 'DEBUG_TOOLBAR_CONFIG', {}).get(
+            'TOOLBAR_STORE_CLASS'
+        ),
     }))
 """
     result = subprocess.run(

@@ -189,7 +189,8 @@ def test_missing_symbol_or_wrong_body_shape_returns_compact_error(
 
     assert response.status_code == 400
     assert response.json() == {
-        "code": "invalid_symbol", "detail": "Передайте JSON-объект с полем symbol."
+        "code": "invalid_symbol",
+        "detail": "Передайте JSON-объект с полем symbol.",
     }
     assert WatchlistItem.objects.count() == 0
     provider.symbol_exists.assert_not_called()
@@ -289,9 +290,7 @@ def test_list_with_jwt_uses_three_queries_and_excludes_other_users(
     own_items = []
     for index in range(item_count):
         WatchlistItem.objects.create(user=other_user, symbol=f"COIN{index}")
-        own_items.append(
-            WatchlistItem.objects.create(user=user, symbol=f"COIN{index}")
-        )
+        own_items.append(WatchlistItem.objects.create(user=user, symbol=f"COIN{index}"))
 
     with django_assert_num_queries(3):
         response = authenticated_client.get("/api/watchlist/")
@@ -300,9 +299,7 @@ def test_list_with_jwt_uses_three_queries_and_excludes_other_users(
             "count": item_count,
             "next": None,
             "previous": None,
-            "results": [
-                {"id": item.pk, "symbol": item.symbol} for item in own_items
-            ],
+            "results": [{"id": item.pk, "symbol": item.symbol} for item in own_items],
         }
 
 
@@ -313,7 +310,10 @@ def test_empty_list_does_not_include_other_user(authenticated_client, other_user
 
     assert response.status_code == 200
     assert response.json() == {
-        "count": 0, "next": None, "previous": None, "results": []
+        "count": 0,
+        "next": None,
+        "previous": None,
+        "results": [],
     }
 
 
@@ -350,10 +350,14 @@ def test_foreign_and_missing_delete_are_identical(
     missing = authenticated_client.delete(f"/api/watchlist/{other_item.pk + 1000}/")
 
     assert foreign.status_code == missing.status_code == 404
-    assert foreign.json() == missing.json() == {
-        "code": "watchlist_item_not_found",
-        "detail": "Запись списка отслеживания не найдена",
-    }
+    assert (
+        foreign.json()
+        == missing.json()
+        == {
+            "code": "watchlist_item_not_found",
+            "detail": "Запись списка отслеживания не найдена",
+        }
+    )
     assert WatchlistItem.objects.filter(pk=own_item.pk).exists()
     assert WatchlistItem.objects.filter(pk=other_item.pk, user=other_user).exists()
 

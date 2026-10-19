@@ -9,7 +9,6 @@ from kombu.exceptions import OperationalError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
-
 TASK_ID = "64d5874d-1dd6-4a7d-89ab-20200c398da6"
 
 
@@ -28,8 +27,11 @@ def enqueue(monkeypatch):
 
 @pytest.mark.parametrize(
     "arguments, source",
-    [((), "cmc"), (("--source", "cmc"), "cmc"),
-     (("--source", "coingecko"), "coingecko")],
+    [
+        ((), "cmc"),
+        (("--source", "cmc"), "cmc"),
+        (("--source", "coingecko"), "coingecko"),
+    ],
 )
 def test_command_enqueues_and_prints_task_id(enqueue, arguments, source):
     output = StringIO()

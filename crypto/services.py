@@ -1,7 +1,24 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, TypedDict, cast
+
 from django.db import IntegrityError, transaction
 from django.db.models import Avg, Max, Min, QuerySet, Sum
 
 from .models import CoinPrice, Snapshot, WatchlistItem
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import User
+    from django.db.models import CharField
+
+    from providers import CryptoDataSource
+
+
+class MarketStats(TypedDict):
+    min_price: float | None
+    max_price: float | None
+    avg_price: float | None
+    total_market_cap: float | None
 
 
 class WatchlistError(Exception):
@@ -24,11 +41,15 @@ class WatchlistItemNotFoundError(WatchlistError):
     pass
 
 
-def add_watchlist_item(*, user, symbol, provider) -> WatchlistItem:
+def add_watchlist_item(
+    *, user: User, symbol: object, provider: CryptoDataSource
+) -> WatchlistItem:
     if not isinstance(symbol, str):
         raise InvalidSymbolError("Symbol должен быть строкой")
     symbol = symbol.strip().upper()
-    max_length = WatchlistItem._meta.get_field("symbol").max_length
+    # Модель задает CharField с обязательным целым max_length.
+    symbol_field = cast("CharField[str, str]", WatchlistItem._meta.get_field("symbol"))
+    max_length = cast(int, symbol_field.max_length)
     if not symbol or len(symbol) > max_length:
         raise InvalidSymbolError(
             f"Symbol должен содержать от 1 до {max_length} символов"
@@ -56,11 +77,11 @@ def add_watchlist_item(*, user, symbol, provider) -> WatchlistItem:
         raise
 
 
-def list_watchlist_items(*, user) -> QuerySet[WatchlistItem]:
+def list_watchlist_items(*, user: User) -> QuerySet[WatchlistItem]:
     return WatchlistItem.objects.filter(user=user).order_by("id")
 
 
-def remove_watchlist_item(*, user, item_id) -> None:
+def remove_watchlist_item(*, user: User, item_id: int | str) -> None:
     deleted_count, _ = WatchlistItem.objects.filter(user=user, id=item_id).delete()
     if deleted_count == 0:
         raise WatchlistItemNotFoundError("Запись списка отслеживания не найдена")
@@ -77,12 +98,16 @@ def _latest_snapshot_prices() -> QuerySet[CoinPrice]:
     return CoinPrice.objects.filter(snapshot_id=snapshot_id)
 
 
-def get_market_stats() -> dict[str, float | None]:
-    return _latest_snapshot_prices().aggregate(
-        min_price=Min("price"),
-        max_price=Max("price"),
-        avg_price=Avg("price"),
-        total_market_cap=Sum("market_cap"),
+def get_market_stats() -> MarketStats:
+    # Типы полей и имена агрегатов фиксируют структуру динамического ответа ORM.
+    return cast(
+        MarketStats,
+        _latest_snapshot_prices().aggregate(
+            min_price=Min("price"),
+            max_price=Max("price"),
+            avg_price=Avg("price"),
+            total_market_cap=Sum("market_cap"),
+        ),
     )
 
 

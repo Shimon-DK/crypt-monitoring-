@@ -11,3 +11,5 @@ __pycache__/
 /celerybeat-schedule*
 /celerybeat.pid
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/

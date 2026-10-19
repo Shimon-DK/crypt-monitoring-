@@ -13,7 +13,6 @@ from uuid import uuid4
 import psycopg2
 from psycopg2.extensions import make_dsn, parse_dsn
 
-
 _active_environment = None
 LABEL = "crypt-monitoring.test-run"
 
@@ -24,15 +23,16 @@ class IsolationError(RuntimeError):
 
 def require_environment():
     if _active_environment is None:
-        raise IsolationError(
-            "Требуется запуск через tools/run_isolated_tests.py."
-        )
+        raise IsolationError("Требуется запуск через tools/run_isolated_tests.py.")
     return _active_environment
 
 
 def docker(*arguments):
     result = subprocess.run(
-        ["docker", *arguments], capture_output=True, text=True, timeout=60,
+        ["docker", *arguments],
+        capture_output=True,
+        text=True,
+        timeout=60,
         check=False,
     )
     if result.returncode:
@@ -90,12 +90,27 @@ class TemporaryServices:
 
     def _start(self, service, image, port, *arguments):
         container_id = docker(
-            "run", "-d", "--pull=never", "--network", self.network_id,
-            "--label", f"{LABEL}={self.nonce}",
-            "-p", f"127.0.0.1::{port}", *arguments, image,
-            *(["sh", "-c", 'exec redis-server --save "" --appendonly no '
-               '--requirepass "$CRYPT9_REDIS_PASSWORD"']
-              if service == "redis" else []),
+            "run",
+            "-d",
+            "--pull=never",
+            "--network",
+            self.network_id,
+            "--label",
+            f"{LABEL}={self.nonce}",
+            "-p",
+            f"127.0.0.1::{port}",
+            *arguments,
+            image,
+            *(
+                [
+                    "sh",
+                    "-c",
+                    'exec redis-server --save "" --appendonly no '
+                    '--requirepass "$CRYPT9_REDIS_PASSWORD"',
+                ]
+                if service == "redis"
+                else []
+            ),
         )
         self.containers[service] = container_id
         data = self._inspect(container_id)
@@ -106,40 +121,65 @@ class TemporaryServices:
     def start(self):
         context = json.loads(docker("context", "inspect"))[0]
         for endpoint in (
-            context["Endpoints"]["docker"]["Host"], os.environ.get("DOCKER_HOST"),
+            context["Endpoints"]["docker"]["Host"],
+            os.environ.get("DOCKER_HOST"),
         ):
             if endpoint and not endpoint.startswith(("npipe:////./pipe/", "unix:///")):
                 raise IsolationError("Требуется локальный Docker daemon.")
         self.network_id = docker(
-            "network", "create", "--driver", "bridge", "--label",
-            f"{LABEL}={self.nonce}", "crypt9-" + self.nonce,
+            "network",
+            "create",
+            "--driver",
+            "bridge",
+            "--label",
+            f"{LABEL}={self.nonce}",
+            "crypt9-" + self.nonce,
         )
-        with patch.dict(os.environ, {
-            "POSTGRES_PASSWORD": self.password,
-            "POSTGRES_DB": self.database,
-            "CRYPT9_REDIS_PASSWORD": self.password,
-        }):
+        with patch.dict(
+            os.environ,
+            {
+                "POSTGRES_PASSWORD": self.password,
+                "POSTGRES_DB": self.database,
+                "CRYPT9_REDIS_PASSWORD": self.password,
+            },
+        ):
             self._start(
-                "postgres", "postgres:18-alpine", 5432,
-                "--tmpfs", "/var/lib/postgresql", "--env", "POSTGRES_PASSWORD",
-                "--env", "POSTGRES_DB",
+                "postgres",
+                "postgres:18-alpine",
+                5432,
+                "--tmpfs",
+                "/var/lib/postgresql",
+                "--env",
+                "POSTGRES_PASSWORD",
+                "--env",
+                "POSTGRES_DB",
             )
             self._start(
-                "redis", "redis:7-alpine", 6379,
-                "--tmpfs", "/data", "--env", "CRYPT9_REDIS_PASSWORD",
+                "redis",
+                "redis:7-alpine",
+                6379,
+                "--tmpfs",
+                "/data",
+                "--env",
+                "CRYPT9_REDIS_PASSWORD",
             )
         self.verify()
         for service, container_id in self.containers.items():
             command = (
-                ["pg_isready", "-h", "127.0.0.1", "-U", "postgres",
-                 "-d", self.database]
-                if service == "postgres" else
-                ["sh", "-c", 'REDISCLI_AUTH="$CRYPT9_REDIS_PASSWORD" redis-cli ping']
+                ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", self.database]
+                if service == "postgres"
+                else [
+                    "sh",
+                    "-c",
+                    'REDISCLI_AUTH="$CRYPT9_REDIS_PASSWORD" redis-cli ping',
+                ]
             )
             for _ in range(60):
                 result = subprocess.run(
                     ["docker", "exec", container_id, *command],
-                    capture_output=True, text=True, timeout=10,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
                 )
                 if result.returncode == 0:
                     break
@@ -148,10 +188,7 @@ class TemporaryServices:
                 raise IsolationError("Временный сервис не запустился.")
 
     def redis_url(self, database):
-        return (
-            f"redis://:{self.password}@127.0.0.1:"
-            f"{self.ports['redis']}/{database}"
-        )
+        return f"redis://:{self.password}@127.0.0.1:{self.ports['redis']}/{database}"
 
     def validate_redis_url(self, url, database=0):
         if url != self.redis_url(database):
@@ -159,23 +196,40 @@ class TemporaryServices:
 
     def validate_database(self, parameters):
         if parameters.keys() - {
-            "host", "port", "user", "password", "dbname", "client_encoding",
-            "connect_timeout", "application_name",
+            "host",
+            "port",
+            "user",
+            "password",
+            "dbname",
+            "client_encoding",
+            "connect_timeout",
+            "application_name",
         }:
             raise IsolationError("Дополнительные параметры PostgreSQL запрещены.")
-        if any(name in os.environ for name in (
-            "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGSYSCONFDIR",
-            "PGPASSFILE", "PGOPTIONS",
-        )):
+        if any(
+            name in os.environ
+            for name in (
+                "PGHOSTADDR",
+                "PGSERVICE",
+                "PGSERVICEFILE",
+                "PGSYSCONFDIR",
+                "PGPASSFILE",
+                "PGOPTIONS",
+            )
+        ):
             raise IsolationError("Непроверенные настройки libpq запрещены.")
         expected = {
-            "host": "127.0.0.1", "port": str(self.ports["postgres"]),
-            "user": "postgres", "password": self.password,
+            "host": "127.0.0.1",
+            "port": str(self.ports["postgres"]),
+            "user": "postgres",
+            "password": self.password,
         }
         if any(str(parameters.get(key)) != value for key, value in expected.items()):
             raise IsolationError("PostgreSQL не принадлежит текущему запуску тестов.")
         if parameters.get("dbname") not in {
-            "postgres", self.database, "test_" + self.database,
+            "postgres",
+            self.database,
+            "test_" + self.database,
         }:
             raise IsolationError("Параметры PostgreSQL не разрешены runner.")
 
@@ -183,12 +237,18 @@ class TemporaryServices:
         from django.conf import settings
 
         db = settings.DATABASES["default"]
-        self.validate_database({
-            "host": db["HOST"], "port": db["PORT"], "user": db["USER"],
-            "password": db["PASSWORD"], "dbname": db["NAME"],
-        })
+        self.validate_database(
+            {
+                "host": db["HOST"],
+                "port": db["PORT"],
+                "user": db["USER"],
+                "password": db["PASSWORD"],
+                "dbname": db["NAME"],
+            }
+        )
         for name, number in (
-            ("CELERY_BROKER_URL", 0), ("CELERY_RESULT_BACKEND", 1),
+            ("CELERY_BROKER_URL", 0),
+            ("CELERY_RESULT_BACKEND", 1),
             ("CELERY_SNAPSHOT_LOCK_URL", 2),
         ):
             self.validate_redis_url(getattr(settings, name), number)
@@ -197,10 +257,14 @@ class TemporaryServices:
     def environment(self):
         return {
             "DJANGO_SETTINGS_MODULE": "config.settings",
-            "DJANGO_SECRET_KEY": secrets.token_urlsafe(32), "DJANGO_DEBUG": "False",
-            "EXCHANGE_PROVIDER": "coingecko", "POSTGRES_DB": self.database,
-            "POSTGRES_USER": "postgres", "POSTGRES_PASSWORD": self.password,
-            "POSTGRES_HOST": "127.0.0.1", "POSTGRES_PORT": str(self.ports["postgres"]),
+            "DJANGO_SECRET_KEY": secrets.token_urlsafe(32),
+            "DJANGO_DEBUG": "False",
+            "EXCHANGE_PROVIDER": "coingecko",
+            "POSTGRES_DB": self.database,
+            "POSTGRES_USER": "postgres",
+            "POSTGRES_PASSWORD": self.password,
+            "POSTGRES_HOST": "127.0.0.1",
+            "POSTGRES_PORT": str(self.ports["postgres"]),
             "CRYPT9_TEST_REDIS_URL": self.redis_url(0),
             "CELERY_BROKER_URL": self.redis_url(0),
             "CELERY_RESULT_BACKEND": self.redis_url(1),

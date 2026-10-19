@@ -3,6 +3,8 @@
 import logging
 import math
 from threading import Event, Thread
+from types import TracebackType
+from typing import Literal, cast
 from uuid import uuid4
 
 from django.conf import settings
@@ -10,8 +12,8 @@ from django.core.exceptions import ImproperlyConfigured
 from redis import Redis
 from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
+from redis.lock import Lock
 from redis.retry import Retry
-
 
 logger = logging.getLogger(__name__)
 LOCK_KEY = "crypt-monitoring:snapshot:collection-lock"
@@ -24,7 +26,7 @@ class SnapshotLockError(RuntimeError):
 class SnapshotLock:
     """Управляет одной попыткой сбора и ресурсами продления блокировки."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.ttl = settings.CELERY_SNAPSHOT_LOCK_TTL
         self.interval = settings.CELERY_SNAPSHOT_LOCK_RENEW_INTERVAL
         if not (
@@ -36,9 +38,9 @@ class SnapshotLock:
                 "Интервал продления должен быть положительным и меньше TTL."
             )
         self.acquired = False
-        self._client = None
-        self._lock = None
-        self._thread = None
+        self._client: Redis | None = None
+        self._lock: Lock | None = None
+        self._thread: Thread | None = None
         self._stop = Event()
         self._lost = Event()
 
@@ -51,7 +53,10 @@ class SnapshotLock:
                 retry=Retry(NoBackoff(), 0),
             )
             self._lock = self._client.lock(
-                LOCK_KEY, timeout=self.ttl, blocking=False, thread_local=False,
+                LOCK_KEY,
+                timeout=self.ttl,
+                blocking=False,
+                thread_local=False,
             )
             self.acquired = self._lock.acquire(token=uuid4().hex)
             if self.acquired:
@@ -71,7 +76,8 @@ class SnapshotLock:
     def _renew(self) -> None:
         try:
             while not self._stop.wait(self.interval):
-                self._lock.extend(self.ttl, replace_ttl=True)
+                # Поток запускается только после создания и захвата lock.
+                cast(Lock, self._lock).extend(self.ttl, replace_ttl=True)
         except RedisError:
             self._lost.set()
             logger.warning("Не удалось продлить блокировку сбора.")
@@ -84,7 +90,8 @@ class SnapshotLock:
         if self._lost.is_set() or not self.acquired:
             raise SnapshotLockError("Владение блокировкой сбора потеряно.")
         try:
-            owned = self._lock.owned()
+            # acquired возможен только после успешного создания lock.
+            owned = cast(Lock, self._lock).owned()
         except RedisError as exc:
             self._lost.set()
             raise SnapshotLockError(
@@ -102,7 +109,8 @@ class SnapshotLock:
         try:
             if self.acquired:
                 try:
-                    self._lock.release()
+                    # acquired подтверждает, что объект lock уже создан.
+                    cast(Lock, self._lock).release()
                 except RedisError:
                     failed = True
                     logger.warning("Не удалось освободить блокировку сбора.")
@@ -115,7 +123,12 @@ class SnapshotLock:
                     logger.warning("Не удалось закрыть подключение блокировки.")
         return failed
 
-    def __exit__(self, exc_type, exc, traceback) -> bool:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> Literal[False]:
         failed = self._cleanup()
         if failed and exc is not None:
             raise SnapshotLockError(

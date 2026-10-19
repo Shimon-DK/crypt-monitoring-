@@ -11,7 +11,6 @@ from crypto.models import CoinPrice, Snapshot
 from crypto.tasks import _is_temporary, collect_snapshot
 from providers import CoinGeckoProvider, CoinMarketCapProvider
 
-
 pytestmark = pytest.mark.usefixtures("snapshot_lease")
 
 
@@ -47,9 +46,10 @@ def collection_call(monkeypatch):
 
 
 def test_retry_configuration_is_explicit():
-    assert collect_snapshot.retry_backoff == 15
-    assert collect_snapshot.retry_backoff_max == 60
-    assert collect_snapshot.retry_jitter is False
+    # Celery добавляет параметры shared_task в динамически созданный класс.
+    assert getattr(collect_snapshot, "retry_backoff") == 15
+    assert getattr(collect_snapshot, "retry_backoff_max") == 60
+    assert getattr(collect_snapshot, "retry_jitter") is False
     assert collect_snapshot.max_retries == 3
     assert not getattr(collect_snapshot, "autoretry_for", ())
 
@@ -71,8 +71,10 @@ def test_temporary_request_error_retries(collection_call, error):
         collect_snapshot.apply(kwargs={"source": "coingecko", "top": 7}, throw=True)
 
     assert raised.value.exc is error
-    assert raised.value.sig.kwargs == {"source": "coingecko", "top": 7}
-    assert raised.value.sig.options["retries"] == 1
+    # celery-types принимает sig в Retry.__init__, но не объявляет атрибут.
+    signature = getattr(raised.value, "sig")
+    assert signature.kwargs == {"source": "coingecko", "top": 7}
+    assert signature.options["retries"] == 1
     assert raised.value.when == 15
     collection_call.assert_called_once_with(
         source="coingecko", top=7, retry_requests=False, persistence_guard=ANY

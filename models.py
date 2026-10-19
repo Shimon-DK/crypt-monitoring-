@@ -10,7 +10,7 @@ class CryptoAsset:
     market_cap: float
     price: float
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         for field_name in ("name", "symbol"):
             value = getattr(self, field_name)
             if not isinstance(value, str):
@@ -27,11 +27,11 @@ class CryptoAsset:
             if getattr(self, field_name) < 0:
                 raise ValueError(f"{field_name} не может быть отрицательным")
 
-    def __lt__(self, other):
+    def __lt__(self, other: "CryptoAsset") -> bool:
         return self.change_24h < other.change_24h
 
-    def __gt__(self, other):
+    def __gt__(self, other: "CryptoAsset") -> bool:
         return self.change_24h > other.change_24h
 
-    def __str__(self):
-        return f"{self.name} ({self.symbol}): " f"{self.change_24h:.2f}%"
+    def __str__(self) -> str:
+        return f"{self.name} ({self.symbol}): {self.change_24h:.2f}%"

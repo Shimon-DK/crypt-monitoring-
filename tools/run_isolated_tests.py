@@ -6,7 +6,6 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -14,8 +13,8 @@ from test_support.isolation import guard_connections, isolated_services
 
 
 def main():
-    from dotenv import load_dotenv
     import pytest
+    from dotenv import load_dotenv
 
     def load_test_dotenv(path=None, *args, **kwargs):
         if path is None or Path(path).resolve() == ROOT / ".env":
@@ -23,25 +22,33 @@ def main():
         return load_dotenv(path, *args, **kwargs)
 
     os.chdir(ROOT)
-    with isolated_services() as environment, tempfile.TemporaryDirectory(
-        prefix="crypt9-pytest-"
-    ) as scratch:
+    with (
+        isolated_services() as environment,
+        tempfile.TemporaryDirectory(prefix="crypt9-pytest-") as scratch,
+    ):
         environment.verify()
         print("Подтверждены собственные временные PostgreSQL и Redis", flush=True)
         with (
             patch("dotenv.load_dotenv", load_test_dotenv),
-            patch.dict(os.environ, {
-                "COVERAGE_FILE": str(Path(scratch) / ".coverage"),
-                "PYTHONDONTWRITEBYTECODE": "1",
-            }),
+            patch.dict(
+                os.environ,
+                {
+                    "COVERAGE_FILE": str(Path(scratch) / ".coverage"),
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                },
+            ),
             guard_connections(),
         ):
             from django.core.management import call_command
 
-            result = pytest.main([
-                *(sys.argv[1:] or ["tests"]), "-p", "no:cacheprovider",
-                "--basetemp=" + str(Path(scratch) / "pytest"),
-            ])
+            result = pytest.main(
+                [
+                    *(sys.argv[1:] or ["tests"]),
+                    "-p",
+                    "no:cacheprovider",
+                    "--basetemp=" + str(Path(scratch) / "pytest"),
+                ]
+            )
             call_command("check")
     print("Временные контейнеры и сеть удалены", flush=True)
     return result

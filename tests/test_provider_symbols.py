@@ -4,11 +4,12 @@ import pytest
 import requests
 
 import providers
-from providers import CoinGeckoProvider, CoinMarketCapProvider
+from providers import CoinGeckoProvider, CoinMarketCapProvider, CryptoDataSource
 
 
 @pytest.fixture(params=["coingecko", "coinmarketcap"])
 def catalog_provider(request, monkeypatch):
+    provider: CryptoDataSource
     if request.param == "coingecko":
         provider = CoinGeckoProvider()
 
@@ -84,8 +85,18 @@ def test_http_failure_is_not_unknown_symbol(catalog_provider, status_code):
 
 @pytest.mark.parametrize(
     "coins",
-    [None, {}, "BTC", [None], [{}], [{"symbol": None}], [{"symbol": 1}],
-     [{"symbol": ""}], [{"symbol": "   "}], [{"symbol": "BTC"}, {}]],
+    [
+        None,
+        {},
+        "BTC",
+        [None],
+        [{}],
+        [{"symbol": None}],
+        [{"symbol": 1}],
+        [{"symbol": ""}],
+        [{"symbol": "   "}],
+        [{"symbol": "BTC"}, {}],
+    ],
 )
 def test_malformed_catalog_never_returns_false_or_partial_match(
     catalog_provider, coins
@@ -110,7 +121,11 @@ def test_invalid_json_is_provider_failure(catalog_provider):
 @pytest.mark.parametrize(
     "payload",
     [
-        None, [], {}, {"data": []}, {"data": [], "status": None},
+        None,
+        [],
+        {},
+        {"data": []},
+        {"data": [], "status": None},
         {"data": [], "status": {}},
         {"data": [], "status": {"error_code": "0"}},
         {"data": [], "status": {"error_code": False}},
@@ -135,7 +150,8 @@ def test_coinmarketcap_checks_beyond_first_catalog_page(monkeypatch, symbol, exp
     }
     second = Mock()
     second.json.return_value = {
-        "data": [{"symbol": "BTC"}], "status": {"error_code": 0}
+        "data": [{"symbol": "BTC"}],
+        "status": {"error_code": 0},
     }
     http_get = Mock(side_effect=[first, second])
     monkeypatch.setattr("providers.requests.get", http_get)

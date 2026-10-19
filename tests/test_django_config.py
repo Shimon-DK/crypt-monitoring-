@@ -157,7 +157,9 @@ def test_rest_framework_is_installed_and_registered():
 def test_global_drf_pagination_uses_twenty_items_per_page():
     assert api_settings.DEFAULT_PAGINATION_CLASS is PageNumberPagination
     assert api_settings.PAGE_SIZE == 20
-    assert api_settings.DEFAULT_PAGINATION_CLASS().page_size == 20
+    pagination_class = api_settings.DEFAULT_PAGINATION_CLASS
+    assert isinstance(pagination_class, type)
+    assert pagination_class().page_size == 20
 
 
 @pytest.mark.parametrize(

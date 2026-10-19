@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 """Run Django administrative commands."""
+
 import os
 import sys
 

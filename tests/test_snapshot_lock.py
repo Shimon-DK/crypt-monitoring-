@@ -138,6 +138,61 @@ def test_owner_check_failure_forbids_persistence(redis_client):
             lease.ensure_owned()
 
 
+def test_missing_lock_forbids_persistence():
+    lease = SnapshotLock()
+    lease.acquired = True
+
+    with pytest.raises(SnapshotLockError, match="Владение блокировкой"):
+        lease.ensure_owned()
+
+
+def test_missing_lock_marks_cleanup_as_failed_and_closes_client(redis_client):
+    lease = SnapshotLock()
+    lease.acquired = True
+    lease._client = redis_client
+
+    assert lease._cleanup() is True
+    redis_client.lock.return_value.release.assert_not_called()
+    redis_client.close.assert_called_once()
+
+
+def test_missing_lock_during_failure_preserves_original_error(
+    redis_client, monkeypatch
+):
+    monkeypatch.setattr("crypto.snapshot_lock.Thread", Mock())
+    error = requests.exceptions.Timeout("Таймаут")
+
+    with pytest.raises(SnapshotLockError) as raised:
+        with SnapshotLock() as lease:
+            lease._lock = None
+            raise error
+
+    assert raised.value.__cause__ is error
+    redis_client.close.assert_called_once()
+
+
+def test_renewal_thread_uses_acquired_lock_argument(redis_client, monkeypatch):
+    thread_factory = Mock()
+    monkeypatch.setattr("crypto.snapshot_lock.Thread", thread_factory)
+    stop = Mock()
+    stop.wait.side_effect = [False, True]
+    stop.is_set.return_value = True
+
+    with SnapshotLock() as lease:
+        lock = redis_client.lock.return_value
+        parameters = thread_factory.call_args.kwargs
+        lease._lock = None
+        monkeypatch.setattr(lease, "_stop", stop)
+
+        parameters["target"](*parameters["args"])
+
+        lock.extend.assert_called_once_with(300, replace_ttl=True)
+        assert not lease._lost.is_set()
+
+    thread_factory.return_value.join.assert_called_once()
+    redis_client.close.assert_called_once()
+
+
 def test_release_precedes_retry(redis_client, monkeypatch):
     monkeypatch.setattr(
         "crypto.tasks.collect_market_snapshot",

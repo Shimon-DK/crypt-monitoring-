@@ -5,11 +5,10 @@ from typing import TYPE_CHECKING, TypedDict, cast
 from django.db import IntegrityError, transaction
 from django.db.models import Avg, Max, Min, QuerySet, Sum
 
-from .models import CoinPrice, Snapshot, WatchlistItem
+from .models import SYMBOL_MAX_LENGTH, CoinPrice, Snapshot, WatchlistItem
 
 if TYPE_CHECKING:
     from django.contrib.auth.models import User
-    from django.db.models import CharField
 
     from providers import CryptoDataSource
 
@@ -47,12 +46,9 @@ def add_watchlist_item(
     if not isinstance(symbol, str):
         raise InvalidSymbolError("Symbol должен быть строкой")
     symbol = symbol.strip().upper()
-    # Модель задает CharField с обязательным целым max_length.
-    symbol_field = cast("CharField[str, str]", WatchlistItem._meta.get_field("symbol"))
-    max_length = cast(int, symbol_field.max_length)
-    if not symbol or len(symbol) > max_length:
+    if not symbol or len(symbol) > SYMBOL_MAX_LENGTH:
         raise InvalidSymbolError(
-            f"Symbol должен содержать от 1 до {max_length} символов"
+            f"Symbol должен содержать от 1 до {SYMBOL_MAX_LENGTH} символов"
         )
 
     if WatchlistItem.objects.filter(user=user, symbol=symbol).exists():

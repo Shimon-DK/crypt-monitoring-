@@ -4,7 +4,7 @@ import logging
 import math
 from threading import Event, Thread
 from types import TracebackType
-from typing import Literal, cast
+from typing import Literal
 from uuid import uuid4
 
 from django.conf import settings
@@ -52,15 +52,16 @@ class SnapshotLock:
                 socket_timeout=settings.CELERY_REDIS_SOCKET_TIMEOUT,
                 retry=Retry(NoBackoff(), 0),
             )
-            self._lock = self._client.lock(
+            lock = self._client.lock(
                 LOCK_KEY,
                 timeout=self.ttl,
                 blocking=False,
                 thread_local=False,
             )
-            self.acquired = self._lock.acquire(token=uuid4().hex)
+            self._lock = lock
+            self.acquired = lock.acquire(token=uuid4().hex)
             if self.acquired:
-                thread = Thread(target=self._renew, daemon=True)
+                thread = Thread(target=self._renew, args=(lock,), daemon=True)
                 thread.start()
                 self._thread = thread
             return self
@@ -73,11 +74,10 @@ class SnapshotLock:
                 ) from exc
             raise
 
-    def _renew(self) -> None:
+    def _renew(self, lock: Lock) -> None:
         try:
             while not self._stop.wait(self.interval):
-                # Поток запускается только после создания и захвата lock.
-                cast(Lock, self._lock).extend(self.ttl, replace_ttl=True)
+                lock.extend(self.ttl, replace_ttl=True)
         except RedisError:
             self._lost.set()
             logger.warning("Не удалось продлить блокировку сбора.")
@@ -87,11 +87,11 @@ class SnapshotLock:
 
     def ensure_owned(self) -> None:
         """Запрещает сохранение после потери или неопределенности владения."""
-        if self._lost.is_set() or not self.acquired:
+        lock = self._lock
+        if self._lost.is_set() or not self.acquired or lock is None:
             raise SnapshotLockError("Владение блокировкой сбора потеряно.")
         try:
-            # acquired возможен только после успешного создания lock.
-            owned = cast(Lock, self._lock).owned()
+            owned = lock.owned()
         except RedisError as exc:
             self._lost.set()
             raise SnapshotLockError(
@@ -108,11 +108,15 @@ class SnapshotLock:
         failed = False
         try:
             if self.acquired:
-                try:
-                    # acquired подтверждает, что объект lock уже создан.
-                    cast(Lock, self._lock).release()
-                except RedisError:
+                lock = self._lock
+                if lock is None:
                     failed = True
+                else:
+                    try:
+                        lock.release()
+                    except RedisError:
+                        failed = True
+                if failed:
                     logger.warning("Не удалось освободить блокировку сбора.")
         finally:
             if self._client is not None:

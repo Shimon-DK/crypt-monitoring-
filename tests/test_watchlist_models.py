@@ -4,7 +4,7 @@ import pytest
 from django.db import DataError, IntegrityError, connection, models, transaction
 from psycopg2 import errorcodes
 
-from crypto.models import CoinPrice, Snapshot, WatchlistItem
+from crypto.models import SYMBOL_MAX_LENGTH, CoinPrice, Snapshot, WatchlistItem
 
 pytestmark = pytest.mark.django_db
 
@@ -99,6 +99,8 @@ def test_symbol_max_length_is_twenty_and_boundary_value_persists(user):
     item.refresh_from_db()
 
     assert WatchlistItem._meta.get_field("symbol").max_length == 20
+    assert SYMBOL_MAX_LENGTH == 20
+    assert CoinPrice._meta.get_field("symbol").max_length == SYMBOL_MAX_LENGTH
     assert item.symbol == symbol
 
 

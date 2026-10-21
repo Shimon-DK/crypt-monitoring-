@@ -2,27 +2,11 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from functools import wraps
-from typing import Any, Literal, overload
+from typing import Any
 
 import requests
 
 from models import CryptoAsset
-
-
-@overload
-def retry[**P, R](
-    attempts: Literal[3] = 3,
-    delay: float = 2,
-    exceptions: tuple[type[Exception], ...] = (requests.exceptions.RequestException,),
-) -> Callable[[Callable[P, R]], Callable[P, R]]: ...
-
-
-@overload
-def retry[**P, R](
-    attempts: int,
-    delay: float = 2,
-    exceptions: tuple[type[Exception], ...] = (requests.exceptions.RequestException,),
-) -> Callable[[Callable[P, R]], Callable[P, R | None]]: ...
 
 
 def retry[**P, R](
@@ -92,7 +76,10 @@ class CryptoDataSource(ABC):
     def get_assets(self) -> list[CryptoAsset]:
         """Получает монеты с локальными повторами или одной попыткой запроса."""
         if self.retry_requests:
-            return self._get_assets_with_retry()
+            result = self._get_assets_with_retry()
+            # Стандартный @retry() возвращает список или пробрасывает исключение.
+            assert result is not None
+            return result
         return self._get_assets()
 
     @retry()

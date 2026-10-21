@@ -32,7 +32,7 @@ class Descendant:
     def __init__(self, pid):
         self.pid = pid
         self.handle = None
-        if os.name == "nt":
+        if sys.platform == "win32":
             import ctypes
             from ctypes import wintypes
 
@@ -56,7 +56,7 @@ class Descendant:
             assert self.handle, "Не удалось получить собственный процесс"
 
     def alive(self):
-        if self.handle is not None:
+        if sys.platform == "win32" and self.handle is not None:
             return self.kernel.WaitForSingleObject(self.handle, 0) == 258
         try:
             os.kill(self.pid, 0)
@@ -67,7 +67,7 @@ class Descendant:
     def close(self):
         try:
             if self.alive():
-                if self.handle is not None:
+                if sys.platform == "win32" and self.handle is not None:
                     assert self.kernel.TerminateProcess(self.handle, 1)
                 else:
                     import signal
@@ -75,7 +75,7 @@ class Descendant:
                     os.kill(self.pid, getattr(signal, "SIGKILL"))
                 wait_until(lambda: not self.alive())
         finally:
-            if self.handle is not None:
+            if sys.platform == "win32" and self.handle is not None:
                 assert self.kernel.CloseHandle(self.handle)
 
 

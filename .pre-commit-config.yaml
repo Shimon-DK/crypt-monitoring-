@@ -7,21 +7,21 @@ repos:
       - id: ruff
         name: Ruff lint
         entry: python -B tools/run_quality.py ruff check .
-        language: unsupported
+        language: python
         pass_filenames: false
         always_run: true
         require_serial: true
       - id: ruff-format
         name: Ruff format
         entry: python -B tools/run_quality.py ruff format --check .
-        language: unsupported
+        language: python
         pass_filenames: false
         always_run: true
         require_serial: true
       - id: mypy
         name: mypy
         entry: python -B tools/run_quality.py mypy .
-        language: unsupported
+        language: python
         pass_filenames: false
         always_run: true
         require_serial: true

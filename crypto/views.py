@@ -2,9 +2,11 @@ from typing import ClassVar
 
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
+from rest_framework.generics import GenericAPIView
 from rest_framework.mixins import ListModelMixin
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 from rest_framework.viewsets import GenericViewSet, ModelViewSet
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
@@ -15,10 +17,41 @@ from . import services
 from .models import CoinPrice, Snapshot
 from .serializers import (
     CoinHistorySerializer,
+    CoinPriceFilterSerializer,
+    CoinPriceSerializer,
+    MarketStatsSerializer,
     SnapshotDetailSerializer,
     SnapshotListSerializer,
     WatchlistItemSerializer,
 )
+
+
+class MarketStatsView(GenericAPIView):
+    permission_classes = (AllowAny,)
+    http_method_names = ("get", "head", "options")
+    serializer_class = MarketStatsSerializer
+
+    def get(self, request, *args, **kwargs):
+        serializer = self.get_serializer(services.get_market_stats())
+        return Response(serializer.data)
+
+
+class TopMoversView(APIView):
+    permission_classes = (AllowAny,)
+    http_method_names = ("get", "head", "options")
+
+    def get(self, request, *args, **kwargs):
+        serializer = CoinPriceSerializer(services.list_top_movers(), many=True)
+        return Response(serializer.data)
+
+
+class VolumeLeadersView(APIView):
+    permission_classes = (AllowAny,)
+    http_method_names = ("get", "head", "options")
+
+    def get(self, request, *args, **kwargs):
+        serializer = CoinPriceSerializer(services.list_volume_leaders(), many=True)
+        return Response(serializer.data)
 
 
 class SnapshotViewSet(ModelViewSet):
@@ -49,7 +82,9 @@ class CoinHistoryViewSet(ListModelMixin, GenericViewSet):
         symbol = self.request.query_params.get("symbol")
         if symbol:
             queryset = queryset.filter(symbol__iexact=symbol)
-        return queryset
+        filters = CoinPriceFilterSerializer(data=self.request.query_params)
+        filters.is_valid(raise_exception=True)
+        return services.filter_coin_prices(queryset=queryset, **filters.validated_data)
 
 
 class WatchlistViewSet(ListModelMixin, GenericViewSet):

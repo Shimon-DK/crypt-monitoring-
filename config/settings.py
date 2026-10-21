@@ -1,5 +1,6 @@
 """Django configuration, independent of the legacy CLI settings."""
 import os
+import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -55,6 +56,22 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
+
+TESTING = (
+    "test" in sys.argv
+    or "pytest" in sys.modules
+    or "PYTEST_VERSION" in os.environ
+)
+DEBUG_TOOLBAR_ENABLED = (
+    DEBUG
+    and os.environ.get("DJANGO_DEBUG_TOOLBAR", "false").lower() == "true"
+    and not TESTING
+)
+if DEBUG_TOOLBAR_ENABLED:
+    INSTALLED_APPS.append("debug_toolbar")
+    MIDDLEWARE.insert(1, "debug_toolbar.middleware.DebugToolbarMiddleware")
+    INTERNAL_IPS = ["127.0.0.1", "::1"]
+    DEBUG_TOOLBAR_CONFIG = {"TOOLBAR_STORE_CLASS": "debug_toolbar.store.MemoryStore"}
 
 ROOT_URLCONF = "config.urls"
 TEMPLATES = [

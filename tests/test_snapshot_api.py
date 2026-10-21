@@ -78,19 +78,33 @@ def test_empty_snapshot_list_is_paginated(api_client):
     }
 
 
+@pytest.mark.parametrize("snapshot_count", [1, 10, 20])
 def test_nonempty_snapshot_list_uses_two_queries_without_loading_prices(
-    api_client, snapshot, django_assert_num_queries
+    api_client, snapshot, django_assert_num_queries, snapshot_count
 ):
-    create_coin(snapshot)
+    snapshots = [snapshot] + [
+        Snapshot.objects.create(
+            created_at=snapshot.created_at + timedelta(minutes=index)
+        )
+        for index in range(1, snapshot_count)
+    ]
+    for item in snapshots:
+        create_coin(item)
 
     with django_assert_num_queries(2) as queries:
         response = api_client.get("/api/snapshots/")
         assert response.status_code == 200
         assert response.json() == {
-            "count": 1,
+            "count": snapshot_count,
             "next": None,
             "previous": None,
-            "results": [{"id": snapshot.pk, "created_at": "2026-10-06T12:00:00Z"}],
+            "results": [
+                {
+                    "id": item.pk,
+                    "created_at": item.created_at.isoformat().replace("+00:00", "Z"),
+                }
+                for item in reversed(snapshots)
+            ],
         }
 
     assert "COUNT(" in queries.captured_queries[0]["sql"]
@@ -232,7 +246,7 @@ def test_head_and_options_are_allowed(api_client, snapshot, method, detail):
     assert set(response["Allow"].split(", ")) == {"GET", "HEAD", "OPTIONS"}
 
 
-@pytest.mark.parametrize("coin_count", [1, 20])
+@pytest.mark.parametrize("coin_count", [1, 10, 100])
 def test_nested_detail_uses_two_queries_regardless_of_price_count(
     api_client, snapshot, django_assert_num_queries, coin_count
 ):
@@ -253,6 +267,9 @@ def test_nested_detail_uses_two_queries_regardless_of_price_count(
 
     with django_assert_num_queries(2):
         response = api_client.get(f"/api/snapshots/{snapshot.pk}/")
-
-    assert response.status_code == 200
-    assert len(response.json()["prices"]) == coin_count
+        assert response.status_code == 200
+        prices = response.json()["prices"]
+        assert len(prices) == coin_count
+        assert {price["symbol"] for price in prices} == {
+            f"C{index}" for index in range(coin_count)
+        }

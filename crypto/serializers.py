@@ -1,6 +1,75 @@
+from decimal import Decimal, InvalidOperation
+from math import inf, isfinite, nextafter
+
 from rest_framework import serializers
 
 from .models import CoinPrice, Snapshot
+
+_PRICE_FILTER_ERRORS = {
+    "invalid": "Введите конечное число.",
+    "min_value": "Значение должно быть не меньше 0.",
+    "max_string_length": "Число записано слишком длинной строкой.",
+    "overflow": "Число выходит за допустимый диапазон.",
+    "null": "Значение не может быть null.",
+}
+
+
+class _PriceBoundaryField(serializers.FloatField):
+    def to_internal_value(self, data):
+        if isinstance(data, str) and len(data) > self.MAX_STRING_LENGTH:
+            self.fail("max_string_length")
+        try:
+            value = Decimal(str(data))
+        except (InvalidOperation, ValueError):
+            self.fail("invalid")
+        if not value.is_finite():
+            self.fail("invalid")
+        if value < 0:
+            self.fail("min_value")
+        if not isfinite(float(value)):
+            self.fail("invalid")
+        return value
+
+
+class CoinPriceFilterSerializer(serializers.Serializer):
+    min_price = _PriceBoundaryField(
+        required=False, min_value=0, error_messages=_PRICE_FILTER_ERRORS
+    )
+    max_price = _PriceBoundaryField(
+        required=False, min_value=0, error_messages=_PRICE_FILTER_ERRORS
+    )
+
+    def to_internal_value(self, data):
+        if hasattr(data, "getlist"):
+            repeated = {
+                name: ["Параметр должен быть передан только один раз."]
+                for name in self.fields
+                if len(data.getlist(name)) > 1
+            }
+            if repeated:
+                raise serializers.ValidationError(repeated)
+            # Преобразуем параметры в словарь, чтобы DRF проверял пустые значения.
+            data = {name: data[name] for name in self.fields if name in data}
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        min_price = attrs.get("min_price")
+        max_price = attrs.get("max_price")
+        if min_price is not None and max_price is not None and min_price > max_price:
+            raise serializers.ValidationError(
+                {"max_price": "Значение max_price должно быть не меньше min_price."}
+            )
+        # Сдвиг к соседнему float сохраняет границы при сравнении с FloatField в БД.
+        bounds = {}
+        for name, value in attrs.items():
+            bound = float(value)
+            stored_value = Decimal.from_float(bound)
+            if name == "min_price" and stored_value < value:
+                bound = nextafter(bound, inf)
+            elif name == "max_price" and stored_value > value:
+                bound = nextafter(bound, -inf)
+            bounds[name] = bound
+        return bounds
 
 
 class CoinPriceSerializer(serializers.ModelSerializer):
@@ -53,3 +122,10 @@ class WatchlistItemSerializer(serializers.Serializer):
     id = serializers.IntegerField(read_only=True)
     # Исходный тип и пробелы сохраняются для проверки symbol в сервисе.
     symbol = serializers.JSONField(allow_null=True)
+
+
+class MarketStatsSerializer(serializers.Serializer):
+    min_price = serializers.FloatField(read_only=True, allow_null=True)
+    max_price = serializers.FloatField(read_only=True, allow_null=True)
+    avg_price = serializers.FloatField(read_only=True, allow_null=True)
+    total_market_cap = serializers.FloatField(read_only=True, allow_null=True)

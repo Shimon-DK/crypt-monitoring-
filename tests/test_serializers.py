@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Protocol, cast
 
 import pytest
@@ -6,6 +6,7 @@ from django.db.models import Manager
 
 from crypto.models import CoinPrice, Snapshot
 from crypto.serializers import (
+    CoinHistorySerializer,
     CoinPriceSerializer,
     SnapshotDetailSerializer,
     SnapshotListSerializer,
@@ -44,11 +45,14 @@ def coin_price_factory():
 
 @pytest.mark.parametrize("symbol", ["BTC", "btc", "bTc"])
 def test_coin_price_serializer_returns_exact_fields_and_preserves_case(
-    snapshot, coin_price_factory, symbol
+    snapshot, coin_price_factory, symbol, django_assert_num_queries
 ):
     coin = coin_price_factory(snapshot, symbol=symbol)
 
-    assert CoinPriceSerializer(coin).data == {
+    with django_assert_num_queries(0):
+        data = CoinPriceSerializer(coin).data
+
+    assert data == {
         "id": coin.pk,
         "name": "Bitcoin",
         "symbol": symbol,
@@ -71,14 +75,18 @@ def test_snapshot_list_serializer_returns_only_id_and_timestamp(
 
 
 def test_snapshot_detail_serializer_nests_only_its_related_prices(
-    snapshot, coin_price_factory
+    snapshot, coin_price_factory, django_assert_num_queries
 ):
     first = coin_price_factory(snapshot, symbol="bTc")
     second = coin_price_factory(snapshot, name="Ethereum", symbol="ETH", price=80.0)
     other_snapshot = Snapshot.objects.create()
     coin_price_factory(other_snapshot, symbol="BTC", price=999.0)
 
-    data = SnapshotDetailSerializer(snapshot).data
+    loaded_snapshot = Snapshot.objects.prefetch_related("prices").get(pk=snapshot.pk)
+
+    with django_assert_num_queries(0):
+        data = SnapshotDetailSerializer(loaded_snapshot).data
+        assert SnapshotDetailSerializer(loaded_snapshot).data == data
 
     assert set(data) == {"id", "created_at", "prices"}
     assert data["id"] == snapshot.pk
@@ -105,6 +113,37 @@ def test_snapshot_detail_serializer_nests_only_its_related_prices(
             "market_cap": 10_000.0,
         },
     }
+
+
+@pytest.mark.parametrize("coin_count", [1, 10, 20])
+def test_history_serializer_uses_loaded_snapshot_without_queries(
+    snapshot, coin_price_factory, django_assert_num_queries, coin_count
+):
+    coins = [
+        coin_price_factory(
+            Snapshot.objects.create(
+                created_at=snapshot.created_at + timedelta(minutes=index)
+            )
+        )
+        for index in range(coin_count)
+    ]
+    loaded_coins = list(
+        CoinPrice.objects.filter(pk__in=[coin.pk for coin in coins])
+        .select_related("snapshot")
+        .order_by("id")
+    )
+
+    with django_assert_num_queries(0):
+        data = CoinHistorySerializer(loaded_coins, many=True).data
+        assert CoinHistorySerializer(loaded_coins, many=True).data == data
+
+    assert len(data) == coin_count
+    assert [row["id"] for row in data] == [coin.pk for coin in coins]
+    assert [row["snapshot"] for row in data] == [coin.snapshot_id for coin in coins]
+    assert [row["created_at"] for row in data] == [
+        coin.snapshot.created_at.isoformat().replace("+00:00", "Z")
+        for coin in coins
+    ]
 
 
 def test_empty_snapshot_detail_returns_empty_prices(snapshot):

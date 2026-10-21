@@ -1,9 +1,35 @@
 import sqlite3
+from contextlib import nullcontext
+from unittest.mock import Mock
 
 import pytest
 
 from collection import CryptoCollection
 from models import CryptoAsset
+
+
+@pytest.fixture
+def settings_environment(monkeypatch):
+    values = {
+        "DJANGO_SECRET_KEY": "celery-config-test",
+        "DJANGO_DEBUG": "False",
+        "EXCHANGE_PROVIDER": "coingecko",
+        "POSTGRES_DB": "unused",
+        "POSTGRES_USER": "unused",
+        "POSTGRES_PASSWORD": "unused",
+        "POSTGRES_HOST": "127.0.0.1",
+        "POSTGRES_PORT": "1",
+    }
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
+
+
+@pytest.fixture
+def snapshot_lease(monkeypatch):
+    lease = Mock(acquired=True)
+    monkeypatch.setattr("crypto.tasks.SnapshotLock", lambda: nullcontext(lease))
+    return lease
 
 
 @pytest.fixture(autouse=True)

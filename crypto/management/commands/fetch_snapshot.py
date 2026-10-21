@@ -1,65 +1,37 @@
-import os
-
-import requests
 from django.core.management.base import BaseCommand, CommandError
-from django.db import DatabaseError, transaction
+from kombu.exceptions import OperationalError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
-from crypto.models import CoinPrice, Snapshot
-from providers import CoinGeckoProvider, CoinMarketCapProvider
-from service import CryptoAnalysisService, NoDataForAnalysisError
+from crypto.snapshot_service import SNAPSHOT_SOURCES
+from crypto.tasks import collect_snapshot
 
 
 class Command(BaseCommand):
-    help = "Fetch market data and save a snapshot in PostgreSQL."
+    help = "Ставит сбор снимка рынка в очередь Celery."
 
     def add_arguments(self, parser):
         parser.add_argument(
             "--source",
-            choices=("coingecko", "cmc"),
+            choices=SNAPSHOT_SOURCES,
             default="cmc",
-            help="Market data source (default: cmc).",
+            help="Источник рыночных данных, по умолчанию cmc.",
         )
 
     def handle(self, *args, **options):
         source = options["source"]
-        if source == "cmc":
-            api_key = os.environ.get("COINMARKETCAP_API_KEY")
-            if not api_key:
-                raise CommandError("COINMARKETCAP_API_KEY не найден в .env")
-            provider = CoinMarketCapProvider(api_key)
-        elif source == "coingecko":
-            provider = CoinGeckoProvider()
-        else:
+        if source not in SNAPSHOT_SOURCES:
             raise CommandError("source должен быть coingecko или cmc")
-
         try:
-            result = CryptoAnalysisService(provider).run(top=3)
-        except NoDataForAnalysisError as exc:
-            raise CommandError(str(exc)) from exc
-        except requests.exceptions.RequestException as exc:
-            raise CommandError("Не удалось получить данные из источника") from exc
+            task = collect_snapshot.delay(source=source, top=3)
+        except (OperationalError, RedisError, OSError) as exc:
+            raise CommandError("Не удалось поставить сбор снимка в очередь.") from exc
+        except RuntimeError as exc:
+            if not isinstance(
+                exc.__cause__, (RedisConnectionError, RedisTimeoutError)
+            ):
+                raise
+            raise CommandError("Не удалось поставить сбор снимка в очередь.") from exc
 
-        coins = result["coins"]
-        try:
-            with transaction.atomic():
-                snapshot = Snapshot.objects.create()
-                CoinPrice.objects.bulk_create(
-                    [
-                        CoinPrice(
-                            snapshot=snapshot,
-                            name=coin["name"],
-                            symbol=coin["symbol"],
-                            price=coin["price"],
-                            change_24h=coin["change_24h"],
-                            total_volume=coin["total_volume"],
-                            market_cap=coin["market_cap"],
-                        )
-                        for coin in coins
-                    ]
-                )
-        except DatabaseError as exc:
-            raise CommandError("Не удалось сохранить снимок рынка") from exc
-
-        self.stdout.write(
-            self.style.SUCCESS(f"Snapshot {snapshot.pk}: сохранено монет {len(coins)}")
-        )
+        self.stdout.write(self.style.SUCCESS(f"Задача поставлена в очередь: {task.id}"))

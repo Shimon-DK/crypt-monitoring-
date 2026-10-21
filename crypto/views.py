@@ -1,15 +1,28 @@
+import json
 from typing import ClassVar
 
+from celery.result import AsyncResult
+from kombu.exceptions import DecodeError, OperationalError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from rest_framework import status
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import (
+    AuthenticationFailed,
+    ErrorDetail,
+    NotAuthenticated,
+    ValidationError,
+)
 from rest_framework.generics import GenericAPIView
 from rest_framework.mixins import ListModelMixin
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.viewsets import GenericViewSet, ModelViewSet
 from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework_simplejwt.exceptions import InvalidToken
 
+from config import celery_app
 from provider_factory import create_exchange_provider
 from providers import ProviderUnavailableError
 
@@ -22,8 +35,11 @@ from .serializers import (
     MarketStatsSerializer,
     SnapshotDetailSerializer,
     SnapshotListSerializer,
+    SnapshotTaskRequestSerializer,
+    TaskIdentifierSerializer,
     WatchlistItemSerializer,
 )
+from .tasks import collect_snapshot
 
 
 class MarketStatsView(GenericAPIView):
@@ -148,3 +164,100 @@ class WatchlistViewSet(ListModelMixin, GenericViewSet):
                     )
                 return Response({"code": code, "detail": detail}, status=response_status)
         return super().handle_exception(exc)
+
+
+class TaskStaffPermission(IsAdminUser):
+    message = "Управление задачами доступно только сотрудникам."
+
+
+class TaskAPIView(GenericAPIView):
+    authentication_classes = (JWTAuthentication,)
+    permission_classes = (TaskStaffPermission,)
+
+    def handle_exception(self, exc):
+        redis_reconnect_failed = isinstance(exc, RuntimeError) and isinstance(
+            exc.__cause__, (RedisConnectionError, RedisTimeoutError)
+        )
+        if redis_reconnect_failed or isinstance(
+            exc, (OperationalError, RedisError, OSError)
+        ):
+            return self.service_unavailable()
+        if isinstance(exc, DecodeError):
+            return self.invalid_task_result()
+        self._localize_authentication_error(exc)
+        return super().handle_exception(exc)
+
+    def _localize_authentication_error(self, exc):
+        if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
+            if isinstance(exc, NotAuthenticated):
+                message = "Для доступа требуется авторизация по JWT."
+            elif isinstance(exc, InvalidToken):
+                message = "Токен недействителен или срок его действия истек."
+            else:
+                message = "Не удалось выполнить авторизацию по JWT."
+            if isinstance(exc.detail, dict):
+                exc.detail["detail"] = ErrorDetail(message, code=exc.default_code)
+                for item in exc.detail.get("messages", []):
+                    item["message"] = ErrorDetail(message, code=exc.default_code)
+            else:
+                exc.detail = ErrorDetail(message, code=exc.default_code)
+
+    def service_unavailable(self):
+        return Response(
+            {
+                "code": "task_service_unavailable",
+                "detail": "Сервис фоновых задач временно недоступен.",
+            },
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    def invalid_task_result(self):
+        return Response(
+            {
+                "code": "invalid_task_result",
+                "detail": "Результат задачи недоступен.",
+            },
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+
+class SnapshotTaskCreateView(TaskAPIView):
+    http_method_names = ("post", "options")
+    serializer_class = SnapshotTaskRequestSerializer
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        task = collect_snapshot.apply_async(kwargs=serializer.validated_data)
+        return Response({"task_id": task.id}, status=status.HTTP_202_ACCEPTED)
+
+
+class TaskStatusView(TaskAPIView):
+    http_method_names = ("get", "head", "options")
+    serializer_class = TaskIdentifierSerializer
+
+    def get(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data={"task_id": kwargs["task_id"]})
+        serializer.is_valid(raise_exception=True)
+        task_id = str(serializer.validated_data["task_id"])
+        try:
+            task = AsyncResult(task_id, app=celery_app)
+            state = task.state
+            result = task.result if state == "SUCCESS" else None
+        except (ValueError, TypeError):
+            return self.service_unavailable()
+
+        try:
+            json.dumps(result, allow_nan=False)
+        except (ValueError, TypeError):
+            return self.invalid_task_result()
+        data = {"task_id": task_id, "state": state, "result": result}
+        if state == "PENDING":
+            data["detail"] = (
+                "Задача ожидает выполнения, ID неизвестен или результат уже удален."
+            )
+        elif state == "RETRY":
+            data["detail"] = "Задача ожидает повторного выполнения."
+        elif state == "FAILURE":
+            data.update(code="task_failed", detail="Не удалось выполнить задачу.")
+        return Response(data)

@@ -8,3 +8,6 @@ crypto_report.csv
 crypto_snapshots.db
 crypto_snapshots.json
 __pycache__/
+/celerybeat-schedule*
+/celerybeat.pid
+.pytest_cache/

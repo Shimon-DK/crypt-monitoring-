@@ -10,7 +10,6 @@ from crypto.snapshot_service import SnapshotSourceError, collect_market_snapshot
 from crypto.tasks import collect_snapshot
 from service import CryptoAnalysisService, NoDataForAnalysisError
 
-
 pytestmark = [
     pytest.mark.django_db(transaction=True),
     pytest.mark.usefixtures("snapshot_lease"),
@@ -71,10 +70,17 @@ def test_collection_persists_all_coins_and_returns_json(
     )
     assert analysis_calls == [(expected_provider, top)]
     provider_assets.assert_called_once_with()
-    assert list(CoinPrice.objects.order_by("id").values(
-        "snapshot_id", "name", "symbol", "price", "change_24h",
-        "total_volume", "market_cap",
-    )) == [
+    assert list(
+        CoinPrice.objects.order_by("id").values(
+            "snapshot_id",
+            "name",
+            "symbol",
+            "price",
+            "change_24h",
+            "total_volume",
+            "market_cap",
+        )
+    ) == [
         {
             "snapshot_id": snapshot.pk,
             "name": asset.name,
@@ -88,9 +94,7 @@ def test_collection_persists_all_coins_and_returns_json(
     ]
 
 
-def test_default_source_and_top_are_preserved(
-    collect, provider_assets, analysis_calls
-):
+def test_default_source_and_top_are_preserved(collect, provider_assets, analysis_calls):
     collect()
 
     assert analysis_calls == [("CoinMarketCapProvider", 3)]
@@ -107,6 +111,7 @@ def test_invalid_top_preserves_analysis_validation(collect, provider_assets, top
 
 @pytest.mark.parametrize("failure", ["empty", "network"])
 def test_provider_failure_creates_no_rows(collect, provider_assets, failure):
+    expected_error: type[Exception]
     if failure == "empty":
         provider_assets.return_value = []
         expected_error = NoDataForAnalysisError
@@ -144,7 +149,8 @@ def test_case_insensitive_duplicate_rolls_back_snapshot(
     collect, provider_assets, asset_factory
 ):
     provider_assets.return_value = [
-        asset_factory(symbol="BTC"), asset_factory(symbol="btc")
+        asset_factory(symbol="BTC"),
+        asset_factory(symbol="btc"),
     ]
 
     with pytest.raises(DatabaseError):

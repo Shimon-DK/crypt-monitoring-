@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -13,7 +13,7 @@ from crypto.serializers import CoinPriceSerializer
 pytestmark = pytest.mark.django_db
 
 URL = "/api/analytics/volume-leaders/"
-TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=timezone.utc)
+TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 COIN_FIELDS = {
     "id",
     "name",
@@ -230,7 +230,7 @@ def test_volume_leaders_query_budget(
     if coin_count is not None:
         price_sql = queries.captured_queries[-1]["sql"].upper()
         assert (
-            'ORDER BY "CRYPTO_COINPRICE"."TOTAL_VOLUME" DESC, "CRYPTO_COINPRICE"."ID" ASC'
-            in price_sql
+            'ORDER BY "CRYPTO_COINPRICE"."TOTAL_VOLUME" DESC, '
+            '"CRYPTO_COINPRICE"."ID" ASC' in price_sql
         )
         assert "LIMIT 10" in price_sql

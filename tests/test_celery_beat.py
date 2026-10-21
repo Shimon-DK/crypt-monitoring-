@@ -1,17 +1,17 @@
 import runpy
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from celery.beat import PersistentScheduler
+from celery.schedules import schedule
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
 from config import celery_app
 from crypto.tasks import collect_snapshot
-
 
 SETTINGS_FILE = Path(__file__).resolve().parents[1] / "config" / "settings.py"
 
@@ -52,9 +52,7 @@ def test_beat_interval_and_task_parameters(
     "value",
     ["0", "-1", "-0.5", "", " ", "abc", "nan", "inf", "-inf", "1e100", "1e-100"],
 )
-def test_invalid_interval_stops_configuration(
-    settings_environment, monkeypatch, value
-):
+def test_invalid_interval_stops_configuration(settings_environment, monkeypatch, value):
     monkeypatch.setenv("CELERY_SNAPSHOT_INTERVAL_SECONDS", value)
 
     with pytest.raises(ImproperlyConfigured, match="CELERY_SNAPSHOT_INTERVAL_SECONDS"):
@@ -68,7 +66,7 @@ def test_django_beat_settings_are_loaded_into_celery():
 
 
 def test_persistent_scheduler_publishes_once_when_due(tmp_path, monkeypatch):
-    now = datetime(2026, 10, 15, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 15, 12, 0, tzinfo=UTC)
     monkeypatch.setattr(celery_app, "now", lambda: now)
     reject_run = Mock(side_effect=AssertionError("Реальный сбор запрещен"))
     monkeypatch.setattr(collect_snapshot, "run", reject_run)
@@ -79,12 +77,17 @@ def test_persistent_scheduler_publishes_once_when_due(tmp_path, monkeypatch):
     scheduler = PersistentScheduler(app=celery_app, schedule_filename=filename)
     try:
         producer = object()
-        scheduler.producer = producer
+        # producer является cached_property; подменяем его кеш без соединения.
+        scheduler.__dict__["producer"] = producer
         entry = scheduler.schedule["collect-snapshot"]
         assert entry.task == "crypto.tasks.collect_snapshot"
         assert entry.kwargs == {"source": "cmc", "top": 3}
-        assert not entry.is_due().is_due
-        entry.last_run_at = now - entry.schedule.run_every
+        is_due, _ = entry.is_due()
+        assert not is_due
+        assert isinstance(entry.schedule, schedule)
+        # Атрибут реального schedule отсутствует в celery-types.
+        interval: timedelta = getattr(entry.schedule, "run_every")
+        entry.last_run_at = now - interval
 
         scheduler.tick()
 

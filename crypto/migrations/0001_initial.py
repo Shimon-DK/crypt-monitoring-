@@ -7,34 +7,73 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
-    dependencies = [
-    ]
+    dependencies = []
 
     operations = [
         migrations.CreateModel(
-            name='Snapshot',
+            name="Snapshot",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('created_at', models.DateTimeField(default=django.utils.timezone.now)),
+                (
+                    "id",
+                    models.BigAutoField(
+                        auto_created=True,
+                        primary_key=True,
+                        serialize=False,
+                        verbose_name="ID",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(default=django.utils.timezone.now)),
             ],
         ),
         migrations.CreateModel(
-            name='CoinPrice',
+            name="CoinPrice",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=100)),
-                ('symbol', models.CharField(max_length=20)),
-                ('price', models.FloatField()),
-                ('change_24h', models.FloatField()),
-                ('total_volume', models.FloatField()),
-                ('market_cap', models.FloatField()),
-                ('snapshot', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='prices', to='crypto.snapshot')),
+                (
+                    "id",
+                    models.BigAutoField(
+                        auto_created=True,
+                        primary_key=True,
+                        serialize=False,
+                        verbose_name="ID",
+                    ),
+                ),
+                ("name", models.CharField(max_length=100)),
+                ("symbol", models.CharField(max_length=20)),
+                ("price", models.FloatField()),
+                ("change_24h", models.FloatField()),
+                ("total_volume", models.FloatField()),
+                ("market_cap", models.FloatField()),
+                (
+                    "snapshot",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="prices",
+                        to="crypto.snapshot",
+                    ),
+                ),
             ],
             options={
-                'constraints': [models.UniqueConstraint(models.F('snapshot'), django.db.models.functions.text.Lower('symbol'), name='crypto_coinprice_snapshot_symbol_ci_uniq'), models.CheckConstraint(condition=models.Q(('price__gte', 0)), name='crypto_coinprice_price_nonnegative'), models.CheckConstraint(condition=models.Q(('total_volume__gte', 0)), name='crypto_coinprice_total_volume_nonnegative'), models.CheckConstraint(condition=models.Q(('market_cap__gte', 0)), name='crypto_coinprice_market_cap_nonnegative')],
+                "constraints": [
+                    models.UniqueConstraint(
+                        models.F("snapshot"),
+                        django.db.models.functions.text.Lower("symbol"),
+                        name="crypto_coinprice_snapshot_symbol_ci_uniq",
+                    ),
+                    models.CheckConstraint(
+                        condition=models.Q(("price__gte", 0)),
+                        name="crypto_coinprice_price_nonnegative",
+                    ),
+                    models.CheckConstraint(
+                        condition=models.Q(("total_volume__gte", 0)),
+                        name="crypto_coinprice_total_volume_nonnegative",
+                    ),
+                    models.CheckConstraint(
+                        condition=models.Q(("market_cap__gte", 0)),
+                        name="crypto_coinprice_market_cap_nonnegative",
+                    ),
+                ],
             },
         ),
     ]

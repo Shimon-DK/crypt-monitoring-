@@ -3,7 +3,10 @@
 import ctypes
 import os
 import signal
+import sys
 import time
+from collections.abc import Callable
+from typing import cast
 
 
 def _wait_for(predicate, timeout=5):
@@ -49,78 +52,99 @@ class _Accounting(ctypes.Structure):
     ]
 
 
-class _WindowsJob:
-    popen_options = {}
+if sys.platform == "win32":
 
-    def __init__(self):
-        self.assigned = False
-        self._handle = None
-        self._kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        handle, dword, boolean = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
-        signatures = {
-            "CreateJobObjectW": ([handle, ctypes.c_wchar_p], handle),
-            "SetInformationJobObject": ([handle, ctypes.c_int, handle, dword], boolean),
-            "AssignProcessToJobObject": ([handle, handle], boolean),
-            "QueryInformationJobObject": (
-                [handle, ctypes.c_int, handle, dword, handle], boolean,
-            ),
-            "TerminateJobObject": ([handle, dword], boolean),
-            "CloseHandle": ([handle], boolean),
-        }
-        for name, (arguments, result) in signatures.items():
-            function = getattr(self._kernel, name)
-            function.argtypes, function.restype = arguments, result
-        self._handle = self._checked(self._kernel.CreateJobObjectW(None, None))
-        try:
-            limits = _JobLimits()
-            # Последний закрытый handle завершает всех участников Job Object.
-            limits.BasicLimitInformation.LimitFlags = 0x2000
-            self._checked(self._kernel.SetInformationJobObject(
-                self._handle, 9, ctypes.byref(limits), ctypes.sizeof(limits),
-            ))
-        except BaseException:
-            self._kernel.CloseHandle(self._handle)
+    class _WindowsJob:
+        popen_options: dict[str, bool] = {}
+
+        def __init__(self):
+            self.assigned = False
             self._handle = None
-            raise
+            self._kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle, dword, boolean = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
+            signatures = {
+                "CreateJobObjectW": ([handle, ctypes.c_wchar_p], handle),
+                "SetInformationJobObject": (
+                    [handle, ctypes.c_int, handle, dword],
+                    boolean,
+                ),
+                "AssignProcessToJobObject": ([handle, handle], boolean),
+                "QueryInformationJobObject": (
+                    [handle, ctypes.c_int, handle, dword, handle],
+                    boolean,
+                ),
+                "TerminateJobObject": ([handle, dword], boolean),
+                "CloseHandle": ([handle], boolean),
+            }
+            for name, (arguments, result) in signatures.items():
+                function = getattr(self._kernel, name)
+                function.argtypes, function.restype = arguments, result
+            self._handle = self._checked(self._kernel.CreateJobObjectW(None, None))
+            try:
+                limits = _JobLimits()
+                # Последний закрытый handle завершает всех участников Job Object.
+                limits.BasicLimitInformation.LimitFlags = 0x2000
+                self._checked(
+                    self._kernel.SetInformationJobObject(
+                        self._handle,
+                        9,
+                        ctypes.byref(limits),
+                        ctypes.sizeof(limits),
+                    )
+                )
+            except BaseException:
+                self._kernel.CloseHandle(self._handle)
+                self._handle = None
+                raise
 
-    @staticmethod
-    def _checked(result):
-        if not result:
-            raise OSError(
-                ctypes.get_last_error(), "Не выполнена операция Windows Job Object."
+        @staticmethod
+        def _checked(result):
+            if not result:
+                raise OSError(
+                    ctypes.get_last_error(), "Не выполнена операция Windows Job Object."
+                )
+            return result
+
+        def attach(self, process):
+            self._checked(
+                self._kernel.AssignProcessToJobObject(
+                    self._handle,
+                    int(process._handle),
+                )
             )
-        return result
+            self.assigned = True
 
-    def attach(self, process):
-        self._checked(self._kernel.AssignProcessToJobObject(
-            self._handle, int(process._handle),
-        ))
-        self.assigned = True
+        def terminate(self):
+            self._checked(self._kernel.TerminateJobObject(self._handle, 1))
 
-    def terminate(self):
-        self._checked(self._kernel.TerminateJobObject(self._handle, 1))
+        kill = terminate
 
-    kill = terminate
+        def _empty(self):
+            accounting = _Accounting()
+            self._checked(
+                self._kernel.QueryInformationJobObject(
+                    self._handle,
+                    1,
+                    ctypes.byref(accounting),
+                    ctypes.sizeof(accounting),
+                    None,
+                )
+            )
+            return accounting.ActiveProcesses == 0
 
-    def _empty(self):
-        accounting = _Accounting()
-        self._checked(self._kernel.QueryInformationJobObject(
-            self._handle, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None,
-        ))
-        return accounting.ActiveProcesses == 0
-
-    def close(self):
-        if self._handle is None:
-            return
-        try:
-            self.terminate()
-            _wait_for(self._empty)
-        finally:
-            handle, self._handle = self._handle, None
-            self._checked(self._kernel.CloseHandle(handle))
+        def close(self):
+            if self._handle is None:
+                return
+            try:
+                self.terminate()
+                _wait_for(self._empty)
+            finally:
+                handle, self._handle = self._handle, None
+                self._checked(self._kernel.CloseHandle(handle))
 
 
 class _PosixGroup:
+    # POSIX API загружается при вызове; тесты подменяют его на Windows.
     popen_options = {"start_new_session": True}
 
     def __init__(self):
@@ -128,7 +152,8 @@ class _PosixGroup:
         self._group = None
 
     def attach(self, process):
-        if os.getpgid(process.pid) != process.pid:
+        getpgid: Callable[[int], int] = getattr(os, "getpgid")
+        if getpgid(process.pid) != process.pid:
             raise RuntimeError("Тестовый worker не получил отдельную группу.")
         self._group = process.pid
         self.assigned = True
@@ -136,7 +161,8 @@ class _PosixGroup:
     def _signal(self, value):
         if self._group is not None:
             try:
-                os.killpg(self._group, value)
+                killpg: Callable[[int, int], None] = getattr(os, "killpg")
+                killpg(self._group, value)
             except ProcessLookupError:
                 pass
 
@@ -144,11 +170,13 @@ class _PosixGroup:
         self._signal(signal.SIGTERM)
 
     def kill(self):
-        self._signal(signal.SIGKILL)
+        self._signal(getattr(signal, "SIGKILL"))
 
     def _empty(self):
         try:
-            os.killpg(self._group, 0)
+            killpg: Callable[[int, int], None] = getattr(os, "killpg")
+            # _empty вызывается close только для уже привязанной группы.
+            killpg(cast(int, self._group), 0)
         except ProcessLookupError:
             return True
         return False
@@ -163,4 +191,6 @@ class _PosixGroup:
 
 
 def process_tree():
-    return _WindowsJob() if os.name == "nt" else _PosixGroup()
+    if sys.platform == "win32":
+        return _WindowsJob()
+    return _PosixGroup()

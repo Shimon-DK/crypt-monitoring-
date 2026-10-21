@@ -28,9 +28,7 @@ class Command(BaseCommand):
         except (OperationalError, RedisError, OSError) as exc:
             raise CommandError("Не удалось поставить сбор снимка в очередь.") from exc
         except RuntimeError as exc:
-            if not isinstance(
-                exc.__cause__, (RedisConnectionError, RedisTimeoutError)
-            ):
+            if not isinstance(exc.__cause__, (RedisConnectionError, RedisTimeoutError)):
                 raise
             raise CommandError("Не удалось поставить сбор снимка в очередь.") from exc
 

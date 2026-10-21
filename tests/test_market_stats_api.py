@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -13,8 +13,8 @@ from crypto.serializers import MarketStatsSerializer
 pytestmark = pytest.mark.django_db
 
 URL = "/api/analytics/market-stats/"
-TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=timezone.utc)
-EMPTY_STATS = {
+TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
+EMPTY_STATS: services.MarketStats = {
     "min_price": None,
     "max_price": None,
     "avg_price": None,
@@ -231,7 +231,7 @@ def test_market_stats_view_delegates_to_service(api_client, monkeypatch):
 
 
 def test_market_stats_serializer_does_not_query(django_assert_num_queries):
-    stats = {
+    stats: services.MarketStats = {
         "min_price": 1.0,
         "max_price": 3.0,
         "avg_price": 2.0,

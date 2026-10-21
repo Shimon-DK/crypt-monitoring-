@@ -1,4 +1,5 @@
 """Django configuration, independent of the legacy CLI settings."""
+
 import os
 import sys
 from datetime import timedelta
@@ -58,9 +59,7 @@ MIDDLEWARE = [
 ]
 
 TESTING = (
-    "test" in sys.argv
-    or "pytest" in sys.modules
-    or "PYTEST_VERSION" in os.environ
+    "test" in sys.argv or "pytest" in sys.modules or "PYTEST_VERSION" in os.environ
 )
 DEBUG_TOOLBAR_ENABLED = (
     DEBUG
@@ -102,7 +101,11 @@ DATABASES = {
 }
 
 AUTH_PASSWORD_VALIDATORS = [
-    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {
+        "NAME": (
+            "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"
+        )
+    },
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
@@ -143,9 +146,7 @@ CELERY_REDIS_RETRY_ON_TIMEOUT = False
 CELERY_RESULT_BACKEND_TRANSPORT_OPTIONS = {
     "retry_policy": CELERY_TASK_PUBLISH_RETRY_POLICY.copy(),
 }
-CELERY_SNAPSHOT_LOCK_URL = os.environ.get(
-    "CELERY_SNAPSHOT_LOCK_URL", CELERY_BROKER_URL
-)
+CELERY_SNAPSHOT_LOCK_URL = os.environ.get("CELERY_SNAPSHOT_LOCK_URL", CELERY_BROKER_URL)
 CELERY_SNAPSHOT_LOCK_TTL = 300
 CELERY_SNAPSHOT_LOCK_RENEW_INTERVAL = 30
 

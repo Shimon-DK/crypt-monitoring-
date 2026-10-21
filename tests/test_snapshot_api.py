@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 import pytest
@@ -16,9 +16,7 @@ def api_client():
 
 @pytest.fixture
 def snapshot():
-    return Snapshot.objects.create(
-        created_at=datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
-    )
+    return Snapshot.objects.create(created_at=datetime(2026, 10, 6, 12, 0, tzinfo=UTC))
 
 
 def create_coin(snapshot, **overrides):
@@ -109,13 +107,15 @@ def test_nonempty_snapshot_list_uses_two_queries_without_loading_prices(
 
     assert "COUNT(" in queries.captured_queries[0]["sql"]
     assert all("crypto_snapshot" in query["sql"] for query in queries.captured_queries)
-    assert all("crypto_coinprice" not in query["sql"] for query in queries.captured_queries)
+    assert all(
+        "crypto_coinprice" not in query["sql"] for query in queries.captured_queries
+    )
 
 
 def test_snapshot_pages_use_twenty_items_and_deterministic_newest_first_order(
-    api_client
+    api_client,
 ):
-    base_time = datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
+    base_time = datetime(2026, 10, 6, 12, 0, tzinfo=UTC)
     snapshots = [
         Snapshot.objects.create(created_at=base_time + timedelta(minutes=index % 5))
         for index in reversed(range(25))
@@ -220,11 +220,7 @@ def test_forbidden_methods_leave_snapshots_and_prices_unchanged(
     create_coin(Snapshot.objects.create(), symbol="ETH")
     snapshots_before = list(Snapshot.objects.order_by("id").values())
     prices_before = list(CoinPrice.objects.order_by("id").values())
-    path = (
-        "/api/snapshots/"
-        if method == "post"
-        else f"/api/snapshots/{snapshot.pk}/"
-    )
+    path = "/api/snapshots/" if method == "post" else f"/api/snapshots/{snapshot.pk}/"
 
     response = getattr(api_client, method)(
         path, {"created_at": "2027-01-01T00:00:00Z"}, format="json"

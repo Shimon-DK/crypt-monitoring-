@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from math import inf, nextafter
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
@@ -13,8 +13,13 @@ from crypto.models import CoinPrice, Snapshot
 pytestmark = pytest.mark.django_db
 
 URL = "/api/coins/"
-TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=timezone.utc)
-EMPTY_PAGE = {"count": 0, "next": None, "previous": None, "results": []}
+TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
+EMPTY_PAGE: dict[str, object] = {
+    "count": 0,
+    "next": None,
+    "previous": None,
+    "results": [],
+}
 
 
 @pytest.fixture(autouse=True)
@@ -395,7 +400,7 @@ def test_filtered_full_history_query_budget(
         )
         coins.append(coin_factory(snapshot))
     url = URL + "?symbol=BTC&min_price=100&max_price=200"
-    returned = []
+    returned: list[int] = []
 
     with django_assert_num_queries(10):
         for _ in range(5):

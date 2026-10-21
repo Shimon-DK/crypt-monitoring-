@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from typing import Literal, TypedDict
 from unittest.mock import Mock
 from urllib.parse import urlencode
 
@@ -17,6 +18,14 @@ from test_support import isolation
 from test_support.isolation import IsolationError, TemporaryServices, guard_connections
 
 
+class ConnectionOverrides(TypedDict, total=False):
+    host: str
+    port: str
+    user: str
+    password: str
+    dbname: str
+
+
 @pytest.fixture
 def environment():
     instance = TemporaryServices()
@@ -24,12 +33,15 @@ def environment():
     return instance
 
 
-@pytest.mark.parametrize("configuration", [
-    {},
-    {"CRYPT9_TEST_REDIS_URL": "redis://127.0.0.1:6379/0"},
-    {"CRYPT9_TEST_REDIS_URL": "redis://127.0.0.1:16379/0"},
-    {"CRYPT9_ISOLATED_DOCKER": "1", "POSTGRES_DB": "test_example"},
-])
+@pytest.mark.parametrize(
+    "configuration",
+    [
+        {},
+        {"CRYPT9_TEST_REDIS_URL": "redis://127.0.0.1:6379/0"},
+        {"CRYPT9_TEST_REDIS_URL": "redis://127.0.0.1:16379/0"},
+        {"CRYPT9_ISOLATED_DOCKER": "1", "POSTGRES_DB": "test_example"},
+    ],
+)
 def test_environment_variables_do_not_grant_access(monkeypatch, configuration):
     monkeypatch.setattr(isolation, "_active_environment", None)
     for name, value in configuration.items():
@@ -54,20 +66,35 @@ def test_environment_variables_do_not_grant_access(monkeypatch, configuration):
     resolve.assert_not_called()
 
 
-@pytest.mark.parametrize("url", [
-    None, "", "redis://127.0.0.1:6379/0", "redis://127.0.0.1:16379/0",
-    "redis://127.0.0.1/0", "http://127.0.0.1:16379/0",
-    "redis://example.com:16379/0", "redis://127.0.0.1:16379/0?port=6379",
-])
+@pytest.mark.parametrize(
+    "url",
+    [
+        None,
+        "",
+        "redis://127.0.0.1:6379/0",
+        "redis://127.0.0.1:16379/0",
+        "redis://127.0.0.1/0",
+        "http://127.0.0.1:16379/0",
+        "redis://example.com:16379/0",
+        "redis://127.0.0.1:16379/0?port=6379",
+    ],
+)
 def test_arbitrary_redis_url_is_rejected(environment, url):
     with pytest.raises(IsolationError):
         environment.validate_redis_url(url)
 
 
-@pytest.mark.parametrize("change", [
-    {"host": "example.com"}, {"port": "5432"}, {"password": "wrong"},
-    {"dbname": "test_other"}, {"hostaddr": "127.0.0.1"}, {"service": "test"},
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"host": "example.com"},
+        {"port": "5432"},
+        {"password": "wrong"},
+        {"dbname": "test_other"},
+        {"hostaddr": "127.0.0.1"},
+        {"service": "test"},
+    ],
+)
 def test_database_parameters_are_checked_before_driver(
     environment, monkeypatch, change
 ):
@@ -75,8 +102,11 @@ def test_database_parameters_are_checked_before_driver(
     connect = Mock()
     monkeypatch.setattr(psycopg2, "connect", connect)
     parameters = {
-        "host": "127.0.0.1", "port": "15432", "user": "postgres",
-        "password": environment.password, "dbname": environment.database,
+        "host": "127.0.0.1",
+        "port": "15432",
+        "user": "postgres",
+        "password": environment.password,
+        "dbname": environment.database,
         **change,
     }
     with guard_connections(), pytest.raises(IsolationError):
@@ -92,8 +122,11 @@ def test_confirmed_connections_reach_driver(environment, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", network_connect)
     with guard_connections(), socket.socket() as client:
         psycopg2.connect(
-            host="127.0.0.1", port=15432, user="postgres",
-            password=environment.password, dbname=environment.database,
+            host="127.0.0.1",
+            port=15432,
+            user="postgres",
+            password=environment.password,
+            dbname=environment.database,
         )
         client.connect(("127.0.0.1", 16379))
         with pytest.raises(IsolationError):
@@ -106,8 +139,11 @@ def test_confirmed_connections_reach_driver(environment, monkeypatch):
 @pytest.fixture
 def database_parameters(environment):
     return {
-        "host": "127.0.0.1", "port": "15432", "user": "postgres",
-        "password": environment.password, "dbname": environment.database,
+        "host": "127.0.0.1",
+        "port": "15432",
+        "user": "postgres",
+        "password": environment.password,
+        "dbname": environment.database,
     }
 
 
@@ -132,13 +168,23 @@ def test_safe_dsn_reaches_driver(database_driver, database_parameters, named):
     assert bool(actual == database_parameters)
 
 
-@pytest.mark.parametrize("change", [
-    {"hostaddr": "203.0.113.55"}, {"hostaddr": "127.0.0.1"},
-    {"host": "example.com"}, {"host": "127.0.0.1,example.com"},
-    {"port": "5432"}, {"user": "other"}, {"password": "other"},
-    {"dbname": "other"}, {"service": "other"}, {"passfile": "other"},
-    {"options": "-c search_path=other"}, {"sslkey": "other"},
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"hostaddr": "203.0.113.55"},
+        {"hostaddr": "127.0.0.1"},
+        {"host": "example.com"},
+        {"host": "127.0.0.1,example.com"},
+        {"port": "5432"},
+        {"user": "other"},
+        {"password": "other"},
+        {"dbname": "other"},
+        {"service": "other"},
+        {"passfile": "other"},
+        {"options": "-c search_path=other"},
+        {"sslkey": "other"},
+    ],
+)
 @pytest.mark.parametrize("named", [False, True])
 def test_unsafe_dsn_never_reaches_driver(
     database_driver, database_parameters, change, named
@@ -155,11 +201,15 @@ def test_unsafe_dsn_never_reaches_driver(
 @pytest.mark.parametrize("field", ["host", "port", "user", "password", "dbname"])
 @pytest.mark.parametrize("override_is_safe", [False, True])
 def test_explicit_parameters_override_dsn(
-    database_driver, database_parameters, field, override_is_safe
+    database_driver,
+    database_parameters,
+    field: Literal["host", "port", "user", "password", "dbname"],
+    override_is_safe,
 ):
     initial = dict(database_parameters)
     initial[field] = "other" if override_is_safe else database_parameters[field]
-    override = {field: database_parameters[field] if override_is_safe else "other"}
+    override: ConnectionOverrides = {}
+    override[field] = database_parameters[field] if override_is_safe else "other"
     dsn = make_dsn(**initial)
     if override_is_safe:
         psycopg2.connect(dsn=dsn, **override)
@@ -173,20 +223,14 @@ def test_explicit_parameters_override_dsn(
 
 
 @pytest.mark.parametrize("extra", [{}, {"hostaddr": None}])
-def test_keyword_dsn_cannot_hide_hostaddr(
-    database_driver, database_parameters, extra
-):
+def test_keyword_dsn_cannot_hide_hostaddr(database_driver, database_parameters, extra):
     with pytest.raises(IsolationError):
-        psycopg2.connect(
-            dsn="hostaddr=203.0.113.55", **database_parameters, **extra
-        )
+        psycopg2.connect(dsn="hostaddr=203.0.113.55", **database_parameters, **extra)
     assert database_driver.call_count == 0
 
 
 @pytest.mark.parametrize("unsafe", [False, True])
-def test_uri_dsn_is_checked_before_driver(
-    database_driver, database_parameters, unsafe
-):
+def test_uri_dsn_is_checked_before_driver(database_driver, database_parameters, unsafe):
     parameters = dict(database_parameters)
     if unsafe:
         parameters["hostaddr"] = "203.0.113.55"
@@ -217,9 +261,14 @@ def test_repeated_dsn_keys_use_final_value(
         assert database_driver.call_count == 0
 
 
-@pytest.mark.parametrize("extra", [
-    {"database": "other"}, {"host": None}, {"unknown_option": "other"},
-])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"database": "other"},
+        {"host": None},
+        {"unknown_option": "other"},
+    ],
+)
 def test_conflicting_or_invalid_parameters_are_rejected(
     database_driver, database_parameters, extra
 ):
@@ -232,7 +281,8 @@ def test_conflicting_or_invalid_parameters_are_rejected(
 def test_duplicate_dsn_argument_is_rejected(database_driver, database_parameters):
     dsn = make_dsn(**database_parameters)
     with pytest.raises(TypeError):
-        psycopg2.connect(dsn, dsn=dsn)
+        # Намеренно дублируем аргумент для проверки защиты до вызова драйвера.
+        psycopg2.connect(dsn, dsn=dsn)  # type: ignore[call-overload]
     assert database_driver.call_count == 0
 
 
@@ -243,9 +293,14 @@ def test_unparseable_dsn_is_rejected(database_driver, dsn):
     assert database_driver.call_count == 0
 
 
-@pytest.mark.parametrize("extra", [
-    {"connection_factory": Mock()}, {"async": True}, {"async_": True},
-])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"connection_factory": Mock()},
+        {"async": True},
+        {"async_": True},
+    ],
+)
 def test_special_connection_modes_are_rejected(
     database_driver, database_parameters, extra
 ):
@@ -254,10 +309,17 @@ def test_special_connection_modes_are_rejected(
     assert database_driver.call_count == 0
 
 
-@pytest.mark.parametrize("name", [
-    "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGSYSCONFDIR",
-    "PGPASSFILE", "PGOPTIONS",
-])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "PGHOSTADDR",
+        "PGSERVICE",
+        "PGSERVICEFILE",
+        "PGSYSCONFDIR",
+        "PGPASSFILE",
+        "PGOPTIONS",
+    ],
+)
 def test_unsafe_libpq_environment_is_rejected(
     database_driver, database_parameters, monkeypatch, name
 ):
@@ -283,38 +345,53 @@ def test_docker_inspection_rejects_foreign_resources(environment, monkeypatch, f
     environment.network_id = "network-id"
     environment.containers = {"redis": "container-id"}
     network = {
-        "Id": "network-id", "Driver": "bridge",
+        "Id": "network-id",
+        "Driver": "bridge",
         "Labels": {isolation.LABEL: environment.nonce},
     }
+    labels = {isolation.LABEL: environment.nonce}
+    mounts: list[dict[str, str]] = []
+    endpoint = {"HostIp": "127.0.0.1", "HostPort": "16379"}
     container = {
-        "Id": "container-id", "State": {"Running": True}, "Mounts": [],
-        "Config": {"Labels": {isolation.LABEL: environment.nonce}},
+        "Id": "container-id",
+        "State": {"Running": True},
+        "Mounts": mounts,
+        "Config": {"Labels": labels},
         "HostConfig": {"Privileged": False, "PortBindings": {"6379/tcp": [{}]}},
         "NetworkSettings": {
             "Networks": {"test": {"NetworkID": "network-id"}},
-            "Ports": {"6379/tcp": [{"HostIp": "127.0.0.1", "HostPort": "16379"}]},
+            "Ports": {"6379/tcp": [endpoint]},
         },
     }
     if fault == "owner":
-        container["Config"]["Labels"][isolation.LABEL] = "foreign"
+        labels[isolation.LABEL] = "foreign"
     elif fault == "network":
         network["Id"] = "foreign-network"
     elif fault == "mount":
-        container["Mounts"] = [{"Type": "bind"}]
+        mounts.append({"Type": "bind"})
     else:
-        container["NetworkSettings"]["Ports"]["6379/tcp"][0]["HostPort"] = "6379"
-    monkeypatch.setattr(isolation, "docker", lambda *args: json.dumps(
-        [network if args[0] == "network" else container]
-    ))
+        endpoint["HostPort"] = "6379"
+    monkeypatch.setattr(
+        isolation,
+        "docker",
+        lambda *args: json.dumps([network if args[0] == "network" else container]),
+    )
     with pytest.raises(IsolationError):
         environment.verify()
 
 
 def test_cleanup_does_not_remove_foreign_container(environment, monkeypatch):
     environment.containers = {"redis": "foreign-id"}
-    docker = Mock(return_value=json.dumps([{
-        "Id": "foreign-id", "Config": {"Labels": {isolation.LABEL: "foreign"}},
-    }]))
+    docker = Mock(
+        return_value=json.dumps(
+            [
+                {
+                    "Id": "foreign-id",
+                    "Config": {"Labels": {isolation.LABEL: "foreign"}},
+                }
+            ]
+        )
+    )
     monkeypatch.setattr(isolation, "docker", docker)
     with pytest.raises(IsolationError):
         environment.close()
@@ -333,16 +410,27 @@ def test_partial_start_failure_still_cleans_resources(monkeypatch):
     assert isolation._active_environment is None
 
 
-@pytest.mark.parametrize("endpoint", [
-    "tcp://127.0.0.1:2375", "tcp://example.com:2376", "ssh://example.com",
-])
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "tcp://127.0.0.1:2375",
+        "tcp://example.com:2376",
+        "ssh://example.com",
+    ],
+)
 def test_remote_daemon_is_rejected_before_resource_creation(
     environment, monkeypatch, endpoint
 ):
     monkeypatch.delenv("DOCKER_HOST", raising=False)
-    docker = Mock(return_value=json.dumps([{
-        "Endpoints": {"docker": {"Host": endpoint}},
-    }]))
+    docker = Mock(
+        return_value=json.dumps(
+            [
+                {
+                    "Endpoints": {"docker": {"Host": endpoint}},
+                }
+            ]
+        )
+    )
     monkeypatch.setattr(isolation, "docker", docker)
     with pytest.raises(IsolationError):
         environment.start()
@@ -351,30 +439,49 @@ def test_remote_daemon_is_rejected_before_resource_creation(
 
 def test_remote_docker_host_override_is_rejected(environment, monkeypatch):
     monkeypatch.setenv("DOCKER_HOST", "tcp://example.com:2376")
-    docker = Mock(return_value=json.dumps([{
-        "Endpoints": {"docker": {"Host": "npipe:////./pipe/test"}},
-    }]))
+    docker = Mock(
+        return_value=json.dumps(
+            [
+                {
+                    "Endpoints": {"docker": {"Host": "npipe:////./pipe/test"}},
+                }
+            ]
+        )
+    )
     monkeypatch.setattr(isolation, "docker", docker)
     with pytest.raises(IsolationError):
         environment.start()
     docker.assert_called_once_with("context", "inspect")
 
 
-@pytest.mark.parametrize("scenario", [
-    "ordinary", "wrong_address", "working_redis", "incomplete",
-])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "ordinary",
+        "wrong_address",
+        "working_redis",
+        "incomplete",
+    ],
+)
 def test_plain_pytest_never_reaches_database_setup(scenario):
     environment = {
-        key: value for key, value in os.environ.items()
+        key: value
+        for key, value in os.environ.items()
         if key.upper() in {"SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP"}
     }
-    environment.update({
-        "DJANGO_SECRET_KEY": "isolation-subprocess-check", "DJANGO_DEBUG": "False",
-        "EXCHANGE_PROVIDER": "coingecko", "POSTGRES_DB": "test_unconfirmed",
-        "POSTGRES_USER": "unused", "POSTGRES_PASSWORD": "unused",
-        "POSTGRES_HOST": "127.0.0.1", "POSTGRES_PORT": "5432",
-        "PYTHONDONTWRITEBYTECODE": "1",
-    })
+    environment.update(
+        {
+            "DJANGO_SECRET_KEY": "isolation-subprocess-check",
+            "DJANGO_DEBUG": "False",
+            "EXCHANGE_PROVIDER": "coingecko",
+            "POSTGRES_DB": "test_unconfirmed",
+            "POSTGRES_USER": "unused",
+            "POSTGRES_PASSWORD": "unused",
+            "POSTGRES_HOST": "127.0.0.1",
+            "POSTGRES_PORT": "5432",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+    )
     if scenario == "wrong_address":
         environment["POSTGRES_HOST"] = "example.com"
     elif scenario == "working_redis":
@@ -419,12 +526,18 @@ with (
 """
     result = subprocess.run(
         [sys.executable, "-B", "-c", script],
-        cwd=Path(__file__).resolve().parents[1], env=environment,
-        capture_output=True, text=True, timeout=30, check=False,
+        cwd=Path(__file__).resolve().parents[1],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
     )
     assert result.returncode == 0, "Проверка запрета подключений не завершилась"
     data = json.loads(result.stdout.strip().splitlines()[-1])
     assert data == {
-        "code": 1 if scenario == "incomplete" else 0, "connect": 0, "setup": 0,
+        "code": 1 if scenario == "incomplete" else 0,
+        "connect": 0,
+        "setup": 0,
         "startup": scenario != "incomplete",
     }

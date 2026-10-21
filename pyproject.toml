@@ -1,0 +1,48 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+unsafe-fixes = false
+extend-exclude = [".agents", ".codex"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "cli", "collection", "config", "crypto", "main", "models", "outputs",
+    "provider_factory", "providers", "service", "settings", "storage",
+    "storage_factory", "test_support",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tools/run_isolated_tests.py" = ["E402"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"
+
+[tool.mypy]
+python_version = "3.12"
+plugins = ["mypy_django_plugin.main", "mypy_drf_plugin.main"]
+namespace_packages = true
+explicit_package_bases = true
+mypy_path = "."
+check_untyped_defs = true
+disallow_any_generics = true
+no_implicit_optional = true
+warn_return_any = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+show_error_codes = true
+pretty = true
+exclude = ['(^|/)\.(venv|git|mypy_cache|ruff_cache|pytest_cache|agents|codex)(/|$)']
+
+[[tool.mypy.overrides]]
+module = ["service", "crypto.services", "crypto.snapshot_service", "crypto.views", "crypto.serializers"]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+
+[tool.django-stubs]
+django_settings_module = "config.typing_settings"
+strict_settings = true

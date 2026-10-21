@@ -1,11 +1,12 @@
 import logging
+from collections.abc import Callable
 
 import requests
 import typer
 from rich.console import Console
 
-from outputs import ConsoleOutput, CsvOutput, JsonOutput
-from providers import CoinGeckoProvider, CoinMarketCapProvider
+from outputs import ConsoleOutput, CsvOutput, JsonOutput, ReportOutput
+from providers import CoinGeckoProvider, CoinMarketCapProvider, CryptoDataSource
 from service import CryptoAnalysisService, NoDataForAnalysisError
 from settings import settings
 from storage import BaseStorage, JsonStorage, SqliteStorage
@@ -18,11 +19,11 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def create_coingecko_provider():
+def create_coingecko_provider() -> CoinGeckoProvider:
     return CoinGeckoProvider()
 
 
-def create_coinmarketcap_provider():
+def create_coinmarketcap_provider() -> CoinMarketCapProvider:
     api_key = settings.coinmarketcap_api_key
 
     if not api_key:
@@ -31,17 +32,17 @@ def create_coinmarketcap_provider():
     return CoinMarketCapProvider(api_key)
 
 
-PROVIDERS = {
+PROVIDERS: dict[str, Callable[[], CryptoDataSource]] = {
     "coingecko": create_coingecko_provider,
     "coinmarketcap": create_coinmarketcap_provider,
 }
 
 
-def create_json_output():
+def create_json_output() -> JsonOutput:
     return JsonOutput(JsonStorage("crypto_report.json"))
 
 
-def create_csv_output():
+def create_csv_output() -> CsvOutput:
     return CsvOutput("crypto_report.csv")
 
 
@@ -73,7 +74,7 @@ def create_app(storage: BaseStorage) -> typer.Typer:
             min=1,
             help="Количество лидеров роста и падения",
         ),
-    ):
+    ) -> None:
         if ctx.invoked_subcommand is not None:
             return
 
@@ -81,7 +82,7 @@ def create_app(storage: BaseStorage) -> typer.Typer:
             raise typer.BadParameter("source должен быть coingecko или coinmarketcap")
 
         console = Console()
-        outputs = {
+        outputs: dict[str, Callable[[], ReportOutput]] = {
             "console": lambda: ConsoleOutput(console),
             "json": create_json_output,
             "csv": create_csv_output,
@@ -109,12 +110,12 @@ def create_app(storage: BaseStorage) -> typer.Typer:
             raise typer.Exit(code=1)
 
     @app.command("list-snapshots")
-    def list_snapshots():
+    def list_snapshots() -> None:
         for snapshot in sqlite_storage().list_snapshots():
             typer.echo(f"{snapshot['id']}  {snapshot['created_at']}")
 
     @app.command("compare-snapshots")
-    def compare_snapshots(first_id: int, second_id: int):
+    def compare_snapshots(first_id: int, second_id: int) -> None:
         for coin in sqlite_storage().compare_snapshots(first_id, second_id):
             first_price = (
                 "нет данных"

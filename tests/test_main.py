@@ -31,7 +31,8 @@ def test_create_storage_returns_persistent_sqlite_storage(tmp_path, monkeypatch)
 def test_factory_closes_connection_on_duplicate_index_failure():
     connection = sqlite3.connect(":memory:")
     connection.execute(
-        "CREATE TABLE coin_prices (id INTEGER PRIMARY KEY, snapshot_id INTEGER, symbol TEXT)"
+        "CREATE TABLE coin_prices "
+        "(id INTEGER PRIMARY KEY, snapshot_id INTEGER, symbol TEXT)"
     )
     connection.executemany(
         "INSERT INTO coin_prices (snapshot_id, symbol) VALUES (?, ?)",

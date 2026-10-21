@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -13,7 +13,7 @@ from crypto.serializers import CoinPriceSerializer
 pytestmark = pytest.mark.django_db
 
 URL = "/api/analytics/top-movers/"
-TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=timezone.utc)
+TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 COIN_FIELDS = {
     "id",
     "name",

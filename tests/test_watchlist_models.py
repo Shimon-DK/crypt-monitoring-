@@ -4,7 +4,7 @@ import pytest
 from django.db import DataError, IntegrityError, connection, models, transaction
 from psycopg2 import errorcodes
 
-from crypto.models import CoinPrice, Snapshot, WatchlistItem
+from crypto.models import SYMBOL_MAX_LENGTH, CoinPrice, Snapshot, WatchlistItem
 
 pytestmark = pytest.mark.django_db
 
@@ -52,7 +52,8 @@ def test_watchlist_items_reverse_relation_contains_only_own_items(user, other_us
     other = WatchlistItem.objects.create(user=other_user, symbol="BTC")
 
     assert set(user.watchlist_items.values_list("pk", flat=True)) == {
-        first.pk, second.pk
+        first.pk,
+        second.pk,
     }
     assert list(other_user.watchlist_items.values_list("pk", flat=True)) == [other.pk]
 
@@ -98,6 +99,8 @@ def test_symbol_max_length_is_twenty_and_boundary_value_persists(user):
     item.refresh_from_db()
 
     assert WatchlistItem._meta.get_field("symbol").max_length == 20
+    assert SYMBOL_MAX_LENGTH == 20
+    assert CoinPrice._meta.get_field("symbol").max_length == SYMBOL_MAX_LENGTH
     assert item.symbol == symbol
 
 
@@ -113,7 +116,9 @@ def test_overlong_symbol_is_rejected_by_postgresql(user):
 
 def test_watchlist_item_has_only_id_user_and_symbol_fields():
     assert {field.name for field in WatchlistItem._meta.fields} == {
-        "id", "user", "symbol"
+        "id",
+        "user",
+        "symbol",
     }
 
 
@@ -123,8 +128,13 @@ def test_watchlist_item_is_independent_of_snapshots_and_coin_prices(user):
     item = WatchlistItem.objects.create(user=user, symbol="BTC")
     snapshot = Snapshot.objects.create()
     coin = CoinPrice.objects.create(
-        snapshot=snapshot, name="Bitcoin", symbol="BTC", price=1,
-        change_24h=0, total_volume=1, market_cap=1,
+        snapshot=snapshot,
+        name="Bitcoin",
+        symbol="BTC",
+        price=1,
+        change_24h=0,
+        total_volume=1,
+        market_cap=1,
     )
 
     snapshot.delete()

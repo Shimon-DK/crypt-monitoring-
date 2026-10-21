@@ -1,5 +1,4 @@
-from datetime import datetime, timedelta, timezone
-from typing import cast
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -18,9 +17,7 @@ def api_client():
 
 @pytest.fixture
 def snapshot():
-    return Snapshot.objects.create(
-        created_at=datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
-    )
+    return Snapshot.objects.create(created_at=datetime(2026, 10, 6, 12, 0, tzinfo=UTC))
 
 
 def create_coin(snapshot, **overrides):
@@ -39,7 +36,9 @@ def create_coin(snapshot, **overrides):
 @pytest.fixture
 def mixed_history(snapshot):
     later = Snapshot.objects.create(created_at=snapshot.created_at + timedelta(days=1))
-    earlier = Snapshot.objects.create(created_at=snapshot.created_at - timedelta(days=1))
+    earlier = Snapshot.objects.create(
+        created_at=snapshot.created_at - timedelta(days=1)
+    )
     latest_coin = create_coin(later, symbol="BTC")
     middle_coin = create_coin(snapshot, symbol="btc")
     earliest_coin = create_coin(earlier, symbol="bTc")
@@ -84,11 +83,8 @@ def test_coin_history_has_exact_fields_and_snapshot_timestamp(api_client, snapsh
 
 def test_history_timestamp_is_read_only(snapshot):
     coin = create_coin(snapshot)
-    serializer = cast(
-        CoinHistorySerializer,
-        CoinHistorySerializer(
-            coin, data={"created_at": "2000-01-01T00:00:00Z"}, partial=True
-        ),
+    serializer = CoinHistorySerializer(
+        coin, data={"created_at": "2000-01-01T00:00:00Z"}, partial=True
     )
 
     assert serializer.fields["created_at"].read_only
@@ -96,7 +92,7 @@ def test_history_timestamp_is_read_only(snapshot):
     assert serializer.validated_data == {}
     serializer.save()
     snapshot.refresh_from_db()
-    assert snapshot.created_at == datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
+    assert snapshot.created_at == datetime(2026, 10, 6, 12, 0, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("symbol", ["BTC", "btc", "bTc"])
@@ -136,9 +132,13 @@ def test_absent_or_empty_symbol_returns_all_history(api_client, mixed_history, p
     ]
 
 
-def test_history_order_uses_timestamp_then_snapshot_id_then_coin_id(api_client, snapshot):
+def test_history_order_uses_timestamp_then_snapshot_id_then_coin_id(
+    api_client, snapshot
+):
     tied_snapshot = Snapshot.objects.create(created_at=snapshot.created_at)
-    earlier = Snapshot.objects.create(created_at=snapshot.created_at - timedelta(days=1))
+    earlier = Snapshot.objects.create(
+        created_at=snapshot.created_at - timedelta(days=1)
+    )
     later = Snapshot.objects.create(created_at=snapshot.created_at + timedelta(days=1))
     later_coin = create_coin(later)
     tied_coin = create_coin(tied_snapshot)
@@ -171,7 +171,9 @@ def test_history_pagination_filters_before_count_and_keeps_symbol(
         if index < 5:
             coins.append(create_coin(current, name="Ethereum", symbol="ETH"))
         coins.append(create_coin(current, symbol=("BTC", "btc", "bTc")[index % 3]))
-    expected = [coin for coin in coins if symbol is None or coin.symbol.lower() == "btc"]
+    expected = [
+        coin for coin in coins if symbol is None or coin.symbol.lower() == "btc"
+    ]
     params = {} if symbol is None else {"symbol": symbol}
 
     first = api_client.get("/api/coins/", params)

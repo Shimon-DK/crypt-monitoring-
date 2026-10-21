@@ -76,9 +76,7 @@ def sqlite_cli_dependencies(sqlite_connection):
 
 def test_run_uses_selected_dependencies_and_passes_top(runner, cli_dependencies):
     calls = []
-    cli_dependencies.storage.save.side_effect = lambda results: calls.append(
-        "storage"
-    )
+    cli_dependencies.storage.save.side_effect = lambda results: calls.append("storage")
     cli_dependencies.output.generate.side_effect = lambda results, top: calls.append(
         "output"
     )
@@ -103,7 +101,9 @@ def test_run_uses_selected_dependencies_and_passes_top(runner, cli_dependencies)
         7,
     )
     assert cli_dependencies.storage.save.call_args.args[0] is cli_dependencies.results
-    assert cli_dependencies.output.generate.call_args.args[0] is cli_dependencies.results
+    assert (
+        cli_dependencies.output.generate.call_args.args[0] is cli_dependencies.results
+    )
     assert calls == ["storage", "output"]
 
 
@@ -314,8 +314,7 @@ def test_compare_snapshots_shows_sql_comparison_without_fetching_api(
         **report_results,
         "generated_at": "2026-09-21 13:00:00",
         "coins": [
-            {**coin, "price": coin["price"] + 5}
-            for coin in report_results["coins"]
+            {**coin, "price": coin["price"] + 5} for coin in report_results["coins"]
         ],
     }
     deps.storage.save(later_results)

@@ -26,5 +26,7 @@ urlpatterns = [
     path("tasks/<str:task_id>/", TaskStatusView.as_view(), name="task-status"),
     path("analytics/market-stats/", MarketStatsView.as_view(), name="market-stats"),
     path("analytics/top-movers/", TopMoversView.as_view(), name="top-movers"),
-    path("analytics/volume-leaders/", VolumeLeadersView.as_view(), name="volume-leaders"),
+    path(
+        "analytics/volume-leaders/", VolumeLeadersView.as_view(), name="volume-leaders"
+    ),
 ] + router.urls

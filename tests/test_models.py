@@ -114,4 +114,5 @@ def test_missing_required_argument_is_rejected(missing_field):
     del values[missing_field]
 
     with pytest.raises(TypeError, match=missing_field):
-        CryptoAsset(**values)
+        # Намеренно передаем неполный набор аргументов и проверяем runtime-ошибку.
+        CryptoAsset(**values)  # type: ignore[arg-type]

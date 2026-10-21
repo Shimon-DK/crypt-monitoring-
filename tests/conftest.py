@@ -52,7 +52,8 @@ def asset_factory():
             "price": 100.0,
         }
         values.update(overrides)
-        return CryptoAsset(**values)
+        # Фабрика намеренно принимает неверные типы для негативных тестов модели.
+        return CryptoAsset(**values)  # type: ignore[arg-type]
 
     return create_asset
 

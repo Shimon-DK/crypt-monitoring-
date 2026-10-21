@@ -2,7 +2,7 @@ from typing import Protocol, cast
 
 import pytest
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Manager
+from django.db.models import CharField, Manager
 from django.utils import timezone
 from psycopg2 import errorcodes
 
@@ -61,7 +61,9 @@ def test_coin_price_str_returns_symbol(symbol):
     [("name", 100), ("symbol", 20)],
 )
 def test_coin_price_text_field_max_length(field_name, expected_max_length):
-    assert CoinPrice._meta.get_field(field_name).max_length == expected_max_length
+    field = CoinPrice._meta.get_field(field_name)
+    assert isinstance(field, CharField)
+    assert field.max_length == expected_max_length
 
 
 def test_snapshot_created_at_is_timezone_aware():
@@ -108,9 +110,7 @@ def test_symbol_is_unique_case_insensitively_within_snapshot(duplicate_symbol):
     CoinPrice.objects.create(**coin_values(snapshot))
 
     with pytest.raises(IntegrityError) as error, transaction.atomic():
-        CoinPrice.objects.create(
-            **coin_values(snapshot, symbol=duplicate_symbol)
-        )
+        CoinPrice.objects.create(**coin_values(snapshot, symbol=duplicate_symbol))
 
     cause = error.value.__cause__
     assert cause is not None

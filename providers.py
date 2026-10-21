@@ -1,16 +1,22 @@
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from functools import wraps
+from typing import Any
 
 import requests
 
 from models import CryptoAsset
 
 
-def retry(attempts=3, delay: float = 2, exceptions=(requests.exceptions.RequestException,)):
-    def decorator(func):
+def retry[**P, R](
+    attempts: int = 3,
+    delay: float = 2,
+    exceptions: tuple[type[Exception], ...] = (requests.exceptions.RequestException,),
+) -> Callable[[Callable[P, R]], Callable[P, R | None]]:
+    def decorator(func: Callable[P, R]) -> Callable[P, R | None]:
         @wraps(func)
-        def wrapper(*args, **kwargs):
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R | None:
             for attempt in range(attempts):
                 try:
                     return func(*args, **kwargs)
@@ -18,6 +24,7 @@ def retry(attempts=3, delay: float = 2, exceptions=(requests.exceptions.RequestE
                     if attempt == attempts - 1:
                         raise
                     time.sleep(delay)
+            return None
 
         return wrapper
 
@@ -29,23 +36,25 @@ class ProviderUnavailableError(Exception):
 
 
 @retry()
-def _request_catalog(url, **kwargs):
+# HTTP-параметры передаются requests без изменения, JSON имеет произвольную форму.
+def _request_catalog(url: str, **kwargs: Any) -> object:
     response = requests.get(url, timeout=10, **kwargs)
     try:
         response.raise_for_status()
-        return response.json()
+        payload: object = response.json()
+        return payload
     finally:
         response.close()
 
 
-def _load_catalog(url, **kwargs):
+def _load_catalog(url: str, **kwargs: Any) -> object:
     try:
         return _request_catalog(url, **kwargs)
     except (requests.exceptions.RequestException, ValueError) as exc:
         raise ProviderUnavailableError("Не удалось получить каталог монет") from exc
 
 
-def _catalog_contains_symbol(coins, symbol):
+def _catalog_contains_symbol(coins: object, symbol: str) -> bool:
     if not isinstance(coins, list):
         raise ProviderUnavailableError("Некорректный каталог монет")
     found = False
@@ -67,7 +76,10 @@ class CryptoDataSource(ABC):
     def get_assets(self) -> list[CryptoAsset]:
         """Получает монеты с локальными повторами или одной попыткой запроса."""
         if self.retry_requests:
-            return self._get_assets_with_retry()
+            result = self._get_assets_with_retry()
+            # Стандартный @retry() возвращает список или пробрасывает исключение.
+            assert result is not None
+            return result
         return self._get_assets()
 
     @retry()
@@ -93,7 +105,9 @@ class CoinGeckoProvider(CryptoDataSource):
         "&page=1"
     )
 
-    def __init__(self, api_key: str | None = None, *, retry_requests=True):
+    def __init__(
+        self, api_key: str | None = None, *, retry_requests: bool = True
+    ) -> None:
         self.api_key = api_key
         self.retry_requests = retry_requests
 
@@ -127,7 +141,7 @@ class CoinMarketCapProvider(CryptoDataSource):
     CATALOG_URL = "https://pro-api.coinmarketcap.com/v1/cryptocurrency/map"
     CATALOG_PAGE_SIZE = 5000
 
-    def __init__(self, api_key: str, *, retry_requests=True):
+    def __init__(self, api_key: str, *, retry_requests: bool = True) -> None:
         self.api_key = api_key
         self.retry_requests = retry_requests
 
@@ -168,7 +182,7 @@ class CoinMarketCapProvider(CryptoDataSource):
             "X-CMC_PRO_API_KEY": self.api_key,
         }
 
-        params = {
+        params: dict[str, str | int] = {
             "start": 1,
             "limit": 50,
             "convert": "USD",

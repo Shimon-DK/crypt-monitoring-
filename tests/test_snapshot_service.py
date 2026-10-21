@@ -81,16 +81,24 @@ def test_success_persists_all_fields_and_fetches_outside_transaction(
     api_get, coingecko_api_response, monkeypatch
 ):
     solana = dict(coingecko_api_response[0])
-    solana.update(name="Solana", symbol="SoL", current_price=60.25,
-                  price_change_percentage_24h=1.25, total_volume=2_000,
-                  market_cap=6_000)
+    solana.update(
+        name="Solana",
+        symbol="SoL",
+        current_price=60.25,
+        price_change_percentage_24h=1.25,
+        total_volume=2_000,
+        market_cap=6_000,
+    )
     dogecoin = dict(coingecko_api_response[0])
-    dogecoin.update(name="Dogecoin", symbol="DOGE", current_price=10.0,
-                    price_change_percentage_24h=-7.5, total_volume=500,
-                    market_cap=1_000)
-    api_get.return_value.json.return_value = [
-        *coingecko_api_response, solana, dogecoin
-    ]
+    dogecoin.update(
+        name="Dogecoin",
+        symbol="DOGE",
+        current_price=10.0,
+        price_change_percentage_24h=-7.5,
+        total_volume=500,
+        market_cap=1_000,
+    )
+    api_get.return_value.json.return_value = [*coingecko_api_response, solana, dogecoin]
     requested_top = []
     original_run = CryptoAnalysisService.run
 
@@ -111,27 +119,41 @@ def test_success_persists_all_fields_and_fetches_outside_transaction(
     snapshot = Snapshot.objects.get()
     assert requested_top == [3]
     assert snapshot_prices(snapshot).count() == 4
-    assert list(snapshot_prices(snapshot).order_by("id").values(
-        "name", "symbol", "price", "change_24h", "total_volume", "market_cap"
-    )) == [
+    assert list(
+        snapshot_prices(snapshot)
+        .order_by("id")
+        .values("name", "symbol", "price", "change_24h", "total_volume", "market_cap")
+    ) == [
         {
-            "name": "Bitcoin", "symbol": "btc", "price": 100.0,
-            "change_24h": 4.5, "total_volume": 1_000.0,
+            "name": "Bitcoin",
+            "symbol": "btc",
+            "price": 100.0,
+            "change_24h": 4.5,
+            "total_volume": 1_000.0,
             "market_cap": 10_000.0,
         },
         {
-            "name": "Ethereum", "symbol": "eth", "price": 80.0,
-            "change_24h": -2.0, "total_volume": 2_000.0,
+            "name": "Ethereum",
+            "symbol": "eth",
+            "price": 80.0,
+            "change_24h": -2.0,
+            "total_volume": 2_000.0,
             "market_cap": 8_000.0,
         },
         {
-            "name": "Solana", "symbol": "SoL", "price": 60.25,
-            "change_24h": 1.25, "total_volume": 2_000.0,
+            "name": "Solana",
+            "symbol": "SoL",
+            "price": 60.25,
+            "change_24h": 1.25,
+            "total_volume": 2_000.0,
             "market_cap": 6_000.0,
         },
         {
-            "name": "Dogecoin", "symbol": "DOGE", "price": 10.0,
-            "change_24h": -7.5, "total_volume": 500.0,
+            "name": "Dogecoin",
+            "symbol": "DOGE",
+            "price": 10.0,
+            "change_24h": -7.5,
+            "total_volume": 500.0,
             "market_cap": 1_000.0,
         },
     ]
@@ -150,9 +172,7 @@ def test_second_run_creates_an_independent_snapshot(api_get):
     assert CoinPrice.objects.count() == 4
 
 
-def test_provider_failure_creates_no_snapshot(
-    api_get, monkeypatch
-):
+def test_provider_failure_creates_no_snapshot(api_get, monkeypatch):
     api_get.side_effect = requests.exceptions.RequestException("Нет соединения")
     monkeypatch.setattr("providers.time.sleep", lambda _: None)
 

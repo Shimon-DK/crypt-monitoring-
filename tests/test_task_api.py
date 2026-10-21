@@ -6,6 +6,7 @@ from uuid import UUID
 
 import pytest
 from celery import Celery
+from celery.backends.redis import RedisBackend
 from celery.result import AsyncResult
 from django.http import QueryDict
 from django.urls import resolve, reverse
@@ -18,7 +19,6 @@ from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 from config import celery_app
 from crypto.serializers import CoinPriceFilterSerializer, SnapshotTaskRequestSerializer
 
-
 TASK_ID = "64d5874d-1dd6-4a7d-89ab-20200c398da6"
 CREATE_URL = "/api/tasks/snapshots/"
 STATUS_URL = f"/api/tasks/{TASK_ID}/"
@@ -28,7 +28,10 @@ STATUS_URL = f"/api/tasks/{TASK_ID}/"
 def api_client():
     client = APIClient()
     client.force_authenticate(
-        user=SimpleNamespace(is_authenticated=True, is_active=True, is_staff=True)
+        # Изолируем permission-проверку от модели и БД минимальным объектом.
+        user=SimpleNamespace(  # type: ignore[arg-type]
+            is_authenticated=True, is_active=True, is_staff=True
+        )
     )
     return client
 
@@ -81,19 +84,36 @@ def test_post_enqueues_without_running_or_waiting(
 @pytest.mark.parametrize(
     "payload",
     [
-        {"source": "invalid"}, {"source": "coinmarketcap"},
-        {"source": "CMC"}, {"source": " cmc "}, {"source": ""},
-        {"source": None}, {"source": True}, {"source": []}, {"source": {}},
-        {"top": 0}, {"top": -1}, {"top": 1.5}, {"top": True},
-        {"top": None}, {"top": ""}, {"top": "abc"}, {"top": []},
-        {"top": {}}, {"top": "9" * 1001}, {"soruce": "coingecko"},
-        [], "cmc", None,
+        {"source": "invalid"},
+        {"source": "coinmarketcap"},
+        {"source": "CMC"},
+        {"source": " cmc "},
+        {"source": ""},
+        {"source": None},
+        {"source": True},
+        {"source": []},
+        {"source": {}},
+        {"top": 0},
+        {"top": -1},
+        {"top": 1.5},
+        {"top": True},
+        {"top": None},
+        {"top": ""},
+        {"top": "abc"},
+        {"top": []},
+        {"top": {}},
+        {"top": "9" * 1001},
+        {"soruce": "coingecko"},
+        [],
+        "cmc",
+        None,
     ],
 )
 def test_invalid_post_is_rejected_before_queue(api_client, celery_boundary, payload):
     response = (
         api_client.post(CREATE_URL, "null", content_type="application/json")
-        if payload is None else api_client.post(CREATE_URL, payload, format="json")
+        if payload is None
+        else api_client.post(CREATE_URL, payload, format="json")
     )
 
     assert response.status_code == 400
@@ -103,7 +123,8 @@ def test_invalid_post_is_rejected_before_queue(api_client, celery_boundary, payl
 
 def test_repeated_form_parameters_are_rejected(api_client, celery_boundary):
     response = api_client.post(
-        CREATE_URL, "source=cmc&source=coingecko&top=1&top=3",
+        CREATE_URL,
+        "source=cmc&source=coingecko&top=1&top=3",
         content_type="application/x-www-form-urlencoded",
     )
 
@@ -122,10 +143,12 @@ def test_top_minimum_keeps_error_contract(api_client, celery_boundary, value):
 
 @pytest.mark.parametrize(
     "serializer_class, parameter",
-    [(SnapshotTaskRequestSerializer, "source"),
-     (SnapshotTaskRequestSerializer, "top"),
-     (CoinPriceFilterSerializer, "min_price"),
-     (CoinPriceFilterSerializer, "max_price")],
+    [
+        (SnapshotTaskRequestSerializer, "source"),
+        (SnapshotTaskRequestSerializer, "top"),
+        (CoinPriceFilterSerializer, "min_price"),
+        (CoinPriceFilterSerializer, "max_price"),
+    ],
 )
 def test_querydict_repetitions_have_common_error(serializer_class, parameter):
     data = QueryDict(f"{parameter}=1&{parameter}=2")
@@ -139,13 +162,15 @@ def test_querydict_repetitions_have_common_error(serializer_class, parameter):
 
 @pytest.mark.parametrize(
     "serializer_class, data, expected",
-    [(SnapshotTaskRequestSerializer, {"top": 1}, {"source": "cmc", "top": 1}),
-     (CoinPriceFilterSerializer, {"min_price": "0"}, {"min_price": 0.0})],
+    [
+        (SnapshotTaskRequestSerializer, {"top": 1}, {"source": "cmc", "top": 1}),
+        (CoinPriceFilterSerializer, {"min_price": "0"}, {"min_price": 0.0}),
+    ],
 )
 def test_mapping_getlist_attribute_is_not_treated_as_querydict(
     serializer_class, data, expected
 ):
-    class MappingWithGetlist(dict):
+    class MappingWithGetlist(dict[str, object]):
         def getlist(self, name):
             raise AssertionError("getlist допустим только для QueryDict")
 
@@ -157,7 +182,8 @@ def test_mapping_getlist_attribute_is_not_treated_as_querydict(
 
 def test_form_unknown_parameters_remain_rejected(api_client, celery_boundary):
     response = api_client.post(
-        CREATE_URL, "top=1&unknown=1&unknown=2",
+        CREATE_URL,
+        "top=1&unknown=1&unknown=2",
         content_type="application/x-www-form-urlencoded",
     )
 
@@ -190,10 +216,13 @@ def test_non_success_does_not_read_private_result(api_client, celery_boundary, s
         assert data["detail"] == "Не удалось выполнить задачу."
 
 
-@pytest.mark.parametrize("result", [
-    {"snapshot_id": 42, "coins_count": 4},
-    {"status": "skipped", "reason": "collection_in_progress"},
-])
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"snapshot_id": 42, "coins_count": 4},
+        {"status": "skipped", "reason": "collection_in_progress"},
+    ],
+)
 def test_success_returns_json_result(api_client, celery_boundary, result):
     celery_boundary.task.state = "SUCCESS"
     celery_boundary.task.result = result
@@ -202,7 +231,8 @@ def test_success_returns_json_result(api_client, celery_boundary, result):
 
     assert response.status_code == 200
     assert response.json() == {
-        "task_id": TASK_ID, "state": "SUCCESS",
+        "task_id": TASK_ID,
+        "state": "SUCCESS",
         "result": result,
     }
     celery_boundary.task.get.assert_not_called()
@@ -219,7 +249,8 @@ def test_non_json_success_is_hidden(api_client, celery_boundary, result):
 
     assert response.status_code == 502
     assert response.json() == {
-        "code": "invalid_task_result", "detail": "Результат задачи недоступен."
+        "code": "invalid_task_result",
+        "detail": "Результат задачи недоступен.",
     }
 
 
@@ -272,10 +303,14 @@ def test_only_staff_can_manage_tasks(celery_boundary, route, authenticated):
     client = APIClient()
     if authenticated:
         client.force_authenticate(
-            user=SimpleNamespace(is_authenticated=True, is_staff=False)
+            # Проверяем permission без модели пользователя и обращения к БД.
+            user=SimpleNamespace(  # type: ignore[arg-type]
+                is_authenticated=True, is_staff=False
+            )
         )
     response = (
-        client.post(CREATE_URL, {}, format="json") if route == "create"
+        client.post(CREATE_URL, {}, format="json")
+        if route == "create"
         else client.get(STATUS_URL)
     )
 
@@ -298,7 +333,8 @@ def test_jwt_staff_permission_works(
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
     response = (
-        client.post(CREATE_URL, {}, format="json") if route == "create"
+        client.post(CREATE_URL, {}, format="json")
+        if route == "create"
         else client.get(STATUS_URL)
     )
 
@@ -325,7 +361,8 @@ def test_only_jwt_authenticates_task_management(
         client.credentials(HTTP_AUTHORIZATION=f"Basic {encoded}")
 
     response = (
-        client.post(CREATE_URL, {}, format="json") if route == "create"
+        client.post(CREATE_URL, {}, format="json")
+        if route == "create"
         else client.get(STATUS_URL)
     )
 
@@ -376,8 +413,11 @@ def isolated_redis_app(monkeypatch):
     monkeypatch.setattr("celery.backends.redis.task_join_will_block", lambda: False)
     monkeypatch.setattr("kombu.utils.functional.sleep", lambda seconds: None)
     app = Celery(
-        "api-regression", broker="memory://",
-        backend="redis://127.0.0.1:1/1", fixups=[], set_as_current=False,
+        "api-regression",
+        broker="memory://",
+        backend="redis://127.0.0.1:1/1",
+        fixups=[],
+        set_as_current=False,
     )
     app.conf.result_backend_transport_options = (
         celery_app.conf.result_backend_transport_options.copy()
@@ -385,7 +425,10 @@ def isolated_redis_app(monkeypatch):
     try:
         yield app
     finally:
-        app.backend.result_consumer.stop()
+        backend = app.backend
+        assert isinstance(backend, RedisBackend)
+        # RedisBackend создает consumer динамически; celery-types его не описывает.
+        getattr(backend, "result_consumer").stop()
         app.close()
 
 
@@ -449,7 +492,8 @@ def test_real_backend_decoder_failure_returns_502(
 
     assert response.status_code == 502
     assert response.json() == {
-        "code": "invalid_task_result", "detail": "Результат задачи недоступен."
+        "code": "invalid_task_result",
+        "detail": "Результат задачи недоступен.",
     }
     read.assert_called_once()
     assert "PRIVATE_BACKEND_DATA" not in response.content.decode()
@@ -463,7 +507,8 @@ def test_authentication_errors_are_localized(celery_boundary, route, header):
         client.credentials(HTTP_AUTHORIZATION=header)
 
     response = (
-        client.post(CREATE_URL, {}, format="json") if route == "create"
+        client.post(CREATE_URL, {}, format="json")
+        if route == "create"
         else client.get(STATUS_URL)
     )
 
@@ -482,10 +527,13 @@ def test_authentication_errors_are_localized(celery_boundary, route, header):
         assert data == {
             "detail": message,
             "code": "token_not_valid",
-            "messages": [{
-                "token_class": "AccessToken", "token_type": "access",
-                "message": message,
-            }],
+            "messages": [
+                {
+                    "token_class": "AccessToken",
+                    "token_type": "access",
+                    "message": message,
+                }
+            ],
         }
     celery_boundary.submit.assert_not_called()
     celery_boundary.factory.assert_not_called()
@@ -513,8 +561,7 @@ def test_real_jwt_errors_keep_status_and_technical_fields(
         username="localized_operator", is_staff=mode != "nonstaff"
     )
     token = (
-        RefreshToken.for_user(user) if mode == "refresh"
-        else AccessToken.for_user(user)
+        RefreshToken.for_user(user) if mode == "refresh" else AccessToken.for_user(user)
     )
     if mode == "expired":
         token.set_exp(lifetime=timedelta(hours=-1))
@@ -525,7 +572,8 @@ def test_real_jwt_errors_keep_status_and_technical_fields(
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
     response = (
-        client.post(CREATE_URL, {}, format="json") if route == "create"
+        client.post(CREATE_URL, {}, format="json")
+        if route == "create"
         else client.get(STATUS_URL)
     )
 
@@ -546,8 +594,12 @@ def test_real_jwt_errors_keep_status_and_technical_fields(
         message = "Токен недействителен или срок его действия истек."
         assert data["detail"] == message
         assert data["code"] == "token_not_valid"
-        assert data["messages"] == [{
-            "token_class": "AccessToken", "token_type": "access", "message": message,
-        }]
+        assert data["messages"] == [
+            {
+                "token_class": "AccessToken",
+                "token_type": "access",
+                "message": message,
+            }
+        ]
     celery_boundary.submit.assert_not_called()
     celery_boundary.factory.assert_not_called()

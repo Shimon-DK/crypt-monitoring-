@@ -2,10 +2,11 @@
 
 import os
 from collections.abc import Callable
+from typing import TypedDict
 
 from django.db import transaction
 
-from providers import CoinGeckoProvider, CoinMarketCapProvider
+from providers import CoinGeckoProvider, CoinMarketCapProvider, CryptoDataSource
 from service import CryptoAnalysisService
 
 from .models import CoinPrice, Snapshot
@@ -17,13 +18,22 @@ class SnapshotSourceError(ValueError):
     """Ошибка выбора источника или отсутствующий ключ провайдера."""
 
 
+class SnapshotResult(TypedDict):
+    snapshot_id: int
+    coins_count: int
+
+
 def collect_market_snapshot(
-    *, source="cmc", top=3, retry_requests=True,
+    *,
+    source: str = "cmc",
+    top: int = 3,
+    retry_requests: bool = True,
     persistence_guard: Callable[[], None] | None = None,
-):
+) -> SnapshotResult:
     """Собирает все монеты и возвращает ID снимка и число сохраненных цен."""
     if source not in SNAPSHOT_SOURCES:
         raise SnapshotSourceError("source должен быть coingecko или cmc")
+    provider: CryptoDataSource
     if source == "cmc":
         api_key = os.environ.get("COINMARKETCAP_API_KEY")
         if not api_key:

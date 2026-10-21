@@ -78,7 +78,9 @@ def test_sqlite_storage_creates_schema_and_enforces_foreign_key(
     foreign_keys = sqlite_connection.execute(
         "PRAGMA foreign_key_list(coin_prices)"
     ).fetchall()
-    assert any(row[2] == "snapshots" and row[3] == "snapshot_id" for row in foreign_keys)
+    assert any(
+        row[2] == "snapshots" and row[3] == "snapshot_id" for row in foreign_keys
+    )
 
     with pytest.raises(sqlite3.IntegrityError), sqlite_connection:
         sqlite_connection.execute(
@@ -155,9 +157,12 @@ def test_sqlite_save_rolls_back_snapshot_if_coin_insert_fails(
         sqlite_storage.save(invalid_results)
 
     assert sqlite_storage.list_snapshots() == []
-    assert sqlite_storage.connection.execute(
-        "SELECT COUNT(*) FROM coin_prices"
-    ).fetchone()[0] == 0
+    assert (
+        sqlite_storage.connection.execute(
+            "SELECT COUNT(*) FROM coin_prices"
+        ).fetchone()[0]
+        == 0
+    )
 
 
 @pytest.mark.parametrize("duplicate_symbol", ["BTC", "btc"])
@@ -173,9 +178,12 @@ def test_sqlite_save_rejects_duplicate_symbols_atomically(
         sqlite_storage.save(results)
 
     assert sqlite_storage.list_snapshots() == []
-    assert sqlite_storage.connection.execute(
-        "SELECT COUNT(*) FROM coin_prices"
-    ).fetchone()[0] == 0
+    assert (
+        sqlite_storage.connection.execute(
+            "SELECT COUNT(*) FROM coin_prices"
+        ).fetchone()[0]
+        == 0
+    )
 
 
 def test_sqlite_schema_rejects_case_insensitive_duplicate_from_direct_sql(
@@ -211,12 +219,27 @@ def test_compare_snapshots_includes_coins_on_either_side(
     first_id, second_id = [row["id"] for row in sqlite_storage.list_snapshots()]
 
     assert sqlite_storage.compare_snapshots(first_id, second_id) == [
-        {"name": "Биткоин", "symbol": "BTC", "first_price": 100.0,
-         "second_price": 125.0, "price_change": 25.0},
-        {"name": "Ethereum", "symbol": "ETH", "first_price": 80.0,
-         "second_price": None, "price_change": None},
-        {"name": "Solana", "symbol": "SOL", "first_price": None,
-         "second_price": 5.0, "price_change": None},
+        {
+            "name": "Биткоин",
+            "symbol": "BTC",
+            "first_price": 100.0,
+            "second_price": 125.0,
+            "price_change": 25.0,
+        },
+        {
+            "name": "Ethereum",
+            "symbol": "ETH",
+            "first_price": 80.0,
+            "second_price": None,
+            "price_change": None,
+        },
+        {
+            "name": "Solana",
+            "symbol": "SOL",
+            "first_price": None,
+            "second_price": 5.0,
+            "price_change": None,
+        },
     ]
 
 
@@ -230,12 +253,22 @@ def test_compare_snapshots_with_empty_side_keeps_available_coins(
     empty_id, single_id = [row["id"] for row in sqlite_storage.list_snapshots()]
 
     assert sqlite_storage.compare_snapshots(empty_id, single_id) == [
-        {"name": "Биткоин", "symbol": "BTC", "first_price": None,
-         "second_price": 100.0, "price_change": None}
+        {
+            "name": "Биткоин",
+            "symbol": "BTC",
+            "first_price": None,
+            "second_price": 100.0,
+            "price_change": None,
+        }
     ]
     assert sqlite_storage.compare_snapshots(single_id, empty_id) == [
-        {"name": "Биткоин", "symbol": "BTC", "first_price": 100.0,
-         "second_price": None, "price_change": None}
+        {
+            "name": "Биткоин",
+            "symbol": "BTC",
+            "first_price": 100.0,
+            "second_price": None,
+            "price_change": None,
+        }
     ]
 
 
@@ -280,9 +313,10 @@ def test_compare_snapshots_uses_matching_symbols_and_sql_price_difference(
         "second_price": 125.0,
         "price_change": 25.0,
     }
-    assert next(row for row in comparison if row["symbol"] == "ETH")[
-        "price_change"
-    ] == -10.0
+    assert (
+        next(row for row in comparison if row["symbol"] == "ETH")["price_change"]
+        == -10.0
+    )
 
 
 def test_top_changes_use_latest_snapshot_and_default_limit(
@@ -313,11 +347,17 @@ def test_top_changes_use_latest_snapshot_and_default_limit(
     sqlite_storage.save(latest_results)
 
     assert [row["symbol"] for row in sqlite_storage.top_gainers()] == [
-        "ALPHA", "BTC", "SOL", "ETH", "DOGE"
+        "ALPHA",
+        "BTC",
+        "SOL",
+        "ETH",
+        "DOGE",
     ]
     assert [row["symbol"] for row in sqlite_storage.top_losers()] == [
-        "OMEGA", "DOGE", "ETH", "SOL", "BTC"
+        "OMEGA",
+        "DOGE",
+        "ETH",
+        "SOL",
+        "BTC",
     ]
-    assert [row["symbol"] for row in sqlite_storage.top_gainers(2)] == [
-        "ALPHA", "BTC"
-    ]
+    assert [row["symbol"] for row in sqlite_storage.top_gainers(2)] == ["ALPHA", "BTC"]

@@ -3,11 +3,13 @@ from django.db import models
 from django.db.models.functions import Lower
 from django.utils import timezone
 
+SYMBOL_MAX_LENGTH = 20
+
 
 class Snapshot(models.Model):
     created_at = models.DateTimeField(default=timezone.now)
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"Snapshot {self.pk}"
 
 
@@ -18,13 +20,13 @@ class CoinPrice(models.Model):
         on_delete=models.CASCADE,
     )
     name = models.CharField(max_length=100)
-    symbol = models.CharField(max_length=20)
+    symbol = models.CharField(max_length=SYMBOL_MAX_LENGTH)
     price = models.FloatField()
     change_24h = models.FloatField()
     total_volume = models.FloatField()
     market_cap = models.FloatField()
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.symbol
 
     class Meta:
@@ -55,7 +57,7 @@ class WatchlistItem(models.Model):
         on_delete=models.CASCADE,
         related_name="watchlist_items",
     )
-    symbol = models.CharField(max_length=20)
+    symbol = models.CharField(max_length=SYMBOL_MAX_LENGTH)
 
     class Meta:
         constraints = [

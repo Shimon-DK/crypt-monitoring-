@@ -1,11 +1,16 @@
 from collections.abc import Iterable, Mapping
 from decimal import Decimal, InvalidOperation
 from math import inf, isfinite, nextafter
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
+from django.contrib.auth import get_user_model
 from django.http import QueryDict
 from rest_framework import serializers
+from rest_framework_simplejwt.exceptions import AuthenticationFailed
+from rest_framework_simplejwt.serializers import (
+    TokenRefreshSerializer as SimpleJWTTokenRefreshSerializer,
+)
 
 from .models import CoinPrice, Snapshot, WatchlistItem
 from .services import MarketStats
@@ -21,6 +26,16 @@ _PRICE_FILTER_ERRORS: dict[str, "StrOrPromise"] = {
     "overflow": "Число выходит за допустимый диапазон.",
     "null": "Значение не может быть null.",
 }
+
+
+class UserTokenRefreshSerializer(SimpleJWTTokenRefreshSerializer):
+    def validate(self, attrs: dict[str, Any]) -> dict[str, str]:
+        try:
+            return super().validate(attrs)
+        except get_user_model().DoesNotExist:
+            raise AuthenticationFailed(
+                str(self.error_messages["no_active_account"]), "no_active_account"
+            ) from None
 
 
 def _validate_unique_parameters(data: object, field_names: Iterable[str]) -> None:

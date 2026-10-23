@@ -12,7 +12,7 @@ from crypto.serializers import CoinPriceSerializer
 
 pytestmark = pytest.mark.django_db
 
-URL = "/api/analytics/top-movers/"
+URL = "/api/v1/analytics/top-movers/"
 TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 COIN_FIELDS = {
     "id",
@@ -177,7 +177,7 @@ def test_top_movers_view_delegates_to_service(api_client, coin_factory, monkeypa
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [coin.pk]
     get_coins.assert_called_once_with()
-    assert reverse("top-movers") == URL
+    assert reverse("top-movers", kwargs={"version": "v1"}) == URL
 
 
 def test_loaded_top_movers_serialize_without_queries(

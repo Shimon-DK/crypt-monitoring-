@@ -88,7 +88,7 @@ with connection.execute_wrapper(reject_sql):
     assert data["imported"] is enabled
     if enabled:
         assert data["url"].startswith("/__debug__/")
-        assert data["middleware_position"] == 1
+        assert data["middleware_position"] == 2
         assert set(data["internal_ips"]) == {"127.0.0.1", "::1"}
         assert data["store"] == "debug_toolbar.store.MemoryStore"
     else:

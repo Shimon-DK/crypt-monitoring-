@@ -1,21 +1,20 @@
 from datetime import UTC, datetime, timedelta
 from math import inf, nextafter
-from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from django.db import connection
+from django.http import QueryDict
 from rest_framework.test import APIClient
 
-from crypto import services
+from crypto.filters import CoinPriceFilterSet
 from crypto.models import CoinPrice, Snapshot
 
 pytestmark = pytest.mark.django_db
 
-URL = "/api/coins/"
+URL = "/api/v1/coins/"
 TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 EMPTY_PAGE: dict[str, object] = {
-    "count": 0,
     "next": None,
     "previous": None,
     "results": [],
@@ -95,7 +94,7 @@ def test_inclusive_price_ranges_preserve_history_order(
     assert response.status_code == 200
     body = response.json()
     assert set(body) == set(EMPTY_PAGE)
-    assert body["count"] == len(indices)
+    assert "count" not in body
     assert body["next"] is None
     assert body["previous"] is None
     assert [row["id"] for row in body["results"]] == [
@@ -110,7 +109,7 @@ def test_symbol_and_price_filters_exclude_wrapped_coin(api_client, history, symb
     )
 
     assert response.status_code == 200
-    assert response.json()["count"] == 2
+    assert "count" not in response.json()
     assert [row["id"] for row in response.json()["results"]] == [
         history[3].pk,
         history[5].pk,
@@ -128,7 +127,6 @@ def test_filtered_response_keeps_exact_fields(api_client, history):
 
     assert response.status_code == 200
     assert response.json() == {
-        "count": 1,
         "next": None,
         "previous": None,
         "results": [
@@ -175,7 +173,10 @@ def test_invalid_bounds_return_russian_errors_without_sql(
         response = api_client.get(URL, {bound: value})
 
     assert response.status_code == 400
-    assert response.json() == {bound: [message]}
+    assert response.json() == {
+        "error": f"{bound}: {message}",
+        "code": "validation_error",
+    }
 
 
 @pytest.mark.parametrize(
@@ -194,7 +195,8 @@ def test_reversed_range_is_invalid(
 
     assert response.status_code == 400
     assert response.json() == {
-        "max_price": ["Значение max_price должно быть не меньше min_price."],
+        "error": "max_price: Значение max_price должно быть не меньше min_price.",
+        "code": "validation_error",
     }
 
 
@@ -220,12 +222,12 @@ def test_bounds_compare_exactly_with_stored_float(
 ):
     coin = coin_factory(Snapshot.objects.create(), price=price)
 
-    with django_assert_num_queries(2 if included else 1):
+    with django_assert_num_queries(1):
         response = api_client.get(URL, {bound: value})
 
     assert response.status_code == 200
     body = response.json()
-    assert body["count"] == int(included)
+    assert "count" not in body
     assert [row["id"] for row in body["results"]] == ([coin.pk] if included else [])
 
 
@@ -265,7 +267,11 @@ def test_repeated_price_parameters_are_invalid(
 
     assert response.status_code == 400
     assert response.json() == {
-        bound: ["Параметр должен быть передан только один раз."] for bound in params
+        "error": "; ".join(
+            f"{bound}: Параметр должен быть передан только один раз."
+            for bound in params
+        ),
+        "code": "validation_error",
     }
 
 
@@ -285,34 +291,49 @@ def test_filtered_pagination_keeps_all_parameters(api_client, coin_factory):
 
     assert first.status_code == 200
     first_body = first.json()
-    assert first_body["count"] == 25
+    assert "count" not in first_body
     assert first_body["previous"] is None
     assert [row["id"] for row in first_body["results"]] == [
-        coin.pk for coin in coins[:20]
+        coin.pk for coin in coins[:10]
     ]
     next_params = parse_qs(urlsplit(first_body["next"]).query)
-    assert next_params == {
-        **{name: [value] for name, value in params.items()},
-        "page": ["2"],
+    assert "cursor" in next_params and "page" not in next_params
+    assert {key: value for key, value in next_params.items() if key != "cursor"} == {
+        name: [value] for name, value in params.items()
     }
 
     second = api_client.get(first_body["next"])
 
     assert second.status_code == 200
     second_body = second.json()
-    assert second_body["count"] == 25
-    assert second_body["next"] is None
+    assert "count" not in second_body
+    assert second_body["next"] is not None
     assert [row["id"] for row in second_body["results"]] == [
-        coin.pk for coin in coins[20:]
+        coin.pk for coin in coins[10:20]
     ]
     previous_params = parse_qs(urlsplit(second_body["previous"]).query)
-    assert previous_params == {name: [value] for name, value in params.items()}
+    assert "cursor" in previous_params
+    assert {
+        key: value for key, value in previous_params.items() if key != "cursor"
+    } == {name: [value] for name, value in params.items()}
     assert api_client.get(second_body["previous"]).json() == first_body
+    third = api_client.get(second_body["next"])
+    assert third.status_code == 200
+    assert third.json()["next"] is None
+    assert [row["id"] for row in third.json()["results"]] == [
+        coin.pk for coin in coins[20:]
+    ]
 
 
-def test_view_delegates_validated_bounds_to_service(api_client, history, monkeypatch):
-    filter_prices = Mock(wraps=services.filter_coin_prices)
-    monkeypatch.setattr(services, "filter_coin_prices", filter_prices)
+def test_filterset_applies_validated_bounds_once(api_client, history, monkeypatch):
+    original = CoinPriceFilterSet.filter_queryset
+    calls = []
+
+    def filter_queryset(self, queryset):
+        calls.append(self.form.cleaned_data.copy())
+        return original(self, queryset)
+
+    monkeypatch.setattr(CoinPriceFilterSet, "filter_queryset", filter_queryset)
 
     response = api_client.get(
         URL, {"symbol": "BTC", "min_price": "0", "max_price": "100"}
@@ -323,26 +344,56 @@ def test_view_delegates_validated_bounds_to_service(api_client, history, monkeyp
         history[0].pk,
         history[3].pk,
     ]
-    filter_prices.assert_called_once()
-    assert filter_prices.call_args.kwargs["min_price"] == 0.0
-    assert filter_prices.call_args.kwargs["max_price"] == 100.0
+    assert len(calls) == 1
+    assert calls[0]["min_price"] == 0.0
+    assert calls[0]["max_price"] == 100.0
 
 
-def test_service_filter_is_lazy_and_keeps_loaded_snapshot(
+def test_filterset_is_lazy_and_keeps_loaded_snapshot(
     history, django_assert_num_queries
 ):
     with django_assert_num_queries(0):
-        queryset = services.filter_coin_prices(
+        filters = CoinPriceFilterSet(
             queryset=CoinPrice.objects.select_related("snapshot").order_by(
                 "snapshot__created_at", "snapshot_id", "id"
             ),
-            min_price=100.0,
-            max_price=100.0,
+            data={"min_price": "100", "max_price": "100"},
         )
+        assert filters.is_valid()
+        queryset = filters.qs
     with django_assert_num_queries(1):
         assert [(coin.pk, coin.snapshot.created_at) for coin in queryset] == [
             (history[index].pk, history[index].snapshot.created_at) for index in [2, 3]
         ]
+
+
+@pytest.mark.parametrize(
+    "query, field, message",
+    [
+        ("min_price=NaN", "min_price", "Введите конечное число."),
+        (
+            "min_price=1&min_price=2",
+            "min_price",
+            "Параметр должен быть передан только один раз.",
+        ),
+        (
+            "min_price=100&max_price=99",
+            "max_price",
+            "Значение max_price должно быть не меньше min_price.",
+        ),
+    ],
+)
+def test_filterset_retains_validation_errors_on_repeated_checks(
+    query, field, message, django_assert_num_queries
+):
+    filters = CoinPriceFilterSet(
+        data=QueryDict(query), queryset=CoinPrice.objects.all()
+    )
+    with django_assert_num_queries(0):
+        assert not filters.is_valid()
+        assert not filters.is_valid()
+        assert filters.errors == {field: [message]}
+        assert filters.errors.as_data()[field][0].code == "invalid"
 
 
 @pytest.mark.parametrize("coin_count", [0, 1, 10, 20, 100])
@@ -368,20 +419,19 @@ def test_filtered_history_query_budget(
     if symbol is not None:
         params["symbol"] = symbol
 
-    # При пустом результате пагинатор выполняет только COUNT и не запрашивает строки.
-    expected_queries = 2 if coin_count else 1
-    with django_assert_num_queries(expected_queries) as queries:
+    # Курсор получает страницу и маркер продолжения одним SELECT без COUNT.
+    with django_assert_num_queries(1) as queries:
         response = api_client.get(URL, params)
         assert response.status_code == 200
         assert response.is_rendered
         assert response.content
         body = response.json() if response_format == "json" else response.data
 
-    assert body["count"] == coin_count
-    assert [row["id"] for row in body["results"]] == [coin.pk for coin in coins[:20]]
+    assert "count" not in body
+    assert [row["id"] for row in body["results"]] == [coin.pk for coin in coins[:10]]
     assert [row["created_at"] for row in body["results"]] == [
         (TIMESTAMP + timedelta(minutes=index)).isoformat().replace("+00:00", "Z")
-        for index in range(min(coin_count, 20))
+        for index in range(min(coin_count, 10))
     ]
     if coin_count:
         assert "JOIN" in queries.captured_queries[-1]["sql"].upper()
@@ -391,8 +441,11 @@ def test_filtered_history_query_budget(
 
 
 def test_filtered_full_history_query_budget(
-    api_client, coin_factory, django_assert_num_queries
+    api_client, coin_factory, django_assert_num_queries, django_user_model
 ):
+    api_client.force_authenticate(
+        django_user_model.objects.create_user(username="reader")
+    )
     coins = []
     for index in range(100):
         snapshot = Snapshot.objects.create(
@@ -403,7 +456,7 @@ def test_filtered_full_history_query_budget(
     returned: list[int] = []
 
     with django_assert_num_queries(10):
-        for _ in range(5):
+        for _ in range(10):
             assert url is not None
             response = api_client.get(url)
             assert response.status_code == 200

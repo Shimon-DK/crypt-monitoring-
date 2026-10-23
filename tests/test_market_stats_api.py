@@ -12,7 +12,7 @@ from crypto.serializers import MarketStatsSerializer
 
 pytestmark = pytest.mark.django_db
 
-URL = "/api/analytics/market-stats/"
+URL = "/api/v1/analytics/market-stats/"
 TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 EMPTY_STATS: services.MarketStats = {
     "min_price": None,
@@ -227,7 +227,7 @@ def test_market_stats_view_delegates_to_service(api_client, monkeypatch):
     assert response.status_code == 200
     assert response.json() == stats
     get_stats.assert_called_once_with()
-    assert reverse("market-stats") == URL
+    assert reverse("market-stats", kwargs={"version": "v1"}) == URL
 
 
 def test_market_stats_serializer_does_not_query(django_assert_num_queries):

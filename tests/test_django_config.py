@@ -154,12 +154,12 @@ def test_rest_framework_is_installed_and_registered():
     assert module.__name__ == "rest_framework"
 
 
-def test_global_drf_pagination_uses_twenty_items_per_page():
+def test_global_drf_pagination_uses_ten_items_per_page():
     assert api_settings.DEFAULT_PAGINATION_CLASS is PageNumberPagination
-    assert api_settings.PAGE_SIZE == 20
+    assert api_settings.PAGE_SIZE == 10
     pagination_class = api_settings.DEFAULT_PAGINATION_CLASS
     assert isinstance(pagination_class, type)
-    assert pagination_class().page_size == 20
+    assert pagination_class().page_size == 10
 
 
 @pytest.mark.parametrize(

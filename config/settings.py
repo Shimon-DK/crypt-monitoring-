@@ -45,12 +45,17 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    "django_filters",
+    "drf_spectacular",
+    "drf_spectacular_sidecar",
     "crypto.apps.CryptoConfig",
 ]
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
+    "crypto.middleware.APIErrorResponseMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
@@ -68,7 +73,7 @@ DEBUG_TOOLBAR_ENABLED = (
 )
 if DEBUG_TOOLBAR_ENABLED:
     INSTALLED_APPS.append("debug_toolbar")
-    MIDDLEWARE.insert(1, "debug_toolbar.middleware.DebugToolbarMiddleware")
+    MIDDLEWARE.insert(2, "debug_toolbar.middleware.DebugToolbarMiddleware")
     INTERNAL_IPS = ["127.0.0.1", "::1"]
     DEBUG_TOOLBAR_CONFIG = {"TOOLBAR_STORE_CLASS": "debug_toolbar.store.MemoryStore"}
 
@@ -88,6 +93,48 @@ TEMPLATES = [
     },
 ]
 WSGI_APPLICATION = "config.wsgi.application"
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "filters": {
+        "safe_api_errors": {"()": "crypto.api_logging.SafeAPIErrorFilter"},
+    },
+    "formatters": {
+        "api_error": {
+            "format": "{levelname} {name}: {message}",
+            "style": "{",
+        },
+    },
+    "handlers": {
+        "api_error_console": {
+            "class": "logging.StreamHandler",
+            "level": "WARNING",
+            "formatter": "api_error",
+        },
+        "django_security": {
+            "class": "crypto.api_logging.DjangoSecurityHandler",
+            "filters": ["safe_api_errors"],
+        },
+    },
+    "loggers": {
+        "django.request": {
+            "filters": ["safe_api_errors"],
+        },
+        "django.security": {
+            # Logger filters do not run for records propagated by descendants.
+            # The handler filters API records and forwards all others to Django.
+            "handlers": ["django_security"],
+            "propagate": False,
+        },
+        "crypto.api.errors": {
+            "handlers": ["api_error_console"],
+            "level": "WARNING",
+            # Independent of DEBUG; no propagation into Django/email/root handlers.
+            "propagate": False,
+        },
+    },
+}
 
 DATABASES = {
     "default": {
@@ -116,7 +163,30 @@ TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
 STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {
+        "BACKEND": (
+            "django.contrib.staticfiles.storage.StaticFilesStorage"
+            if DEBUG
+            else "whitenoise.storage.CompressedManifestStaticFilesStorage"
+        ),
+    },
+}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        # Отдельная БД и префикс не затрагивают очереди и результаты Celery.
+        "LOCATION": os.environ.get(
+            "DJANGO_THROTTLE_CACHE_URL", "redis://127.0.0.1:6379/3"
+        ),
+        "KEY_PREFIX": "crypt-monitoring:api",
+        "OPTIONS": {"socket_connect_timeout": 2, "socket_timeout": 3},
+    },
+}
 
 CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", "redis://127.0.0.1:6379/0")
 CELERY_RESULT_BACKEND = os.environ.get(
@@ -172,13 +242,31 @@ CELERY_BEAT_SCHEDULE = {
 }
 
 REST_FRAMEWORK = {
+    "EXCEPTION_HANDLER": "crypto.exceptions.api_exception_handler",
+    "DEFAULT_VERSIONING_CLASS": "rest_framework.versioning.URLPathVersioning",
+    "DEFAULT_VERSION": "v1",
+    "ALLOWED_VERSIONS": ("v1",),
+    "VERSION_PARAM": "version",
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_THROTTLE_CLASSES": [
+        "rest_framework.throttling.AnonRateThrottle",
+        "crypto.throttling.UserRateThrottle",
+        "crypto.throttling.AdminRateThrottle",
+    ],
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": "5/min",
+        "user": "100/min",
+        "admin": "1000/min",
+    },
+    # По умолчанию не доверяем X-Forwarded-For от произвольного клиента.
+    "NUM_PROXIES": 0,
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework_simplejwt.authentication.JWTAuthentication",
         "rest_framework.authentication.SessionAuthentication",
         "rest_framework.authentication.BasicAuthentication",
     ],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
-    "PAGE_SIZE": 20,
+    "PAGE_SIZE": 10,
 }
 
 SIMPLE_JWT = {
@@ -186,4 +274,24 @@ SIMPLE_JWT = {
     "REFRESH_TOKEN_LIFETIME": timedelta(days=1),
     "ROTATE_REFRESH_TOKENS": False,
     "BLACKLIST_AFTER_ROTATION": False,
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Crypt Monitoring API",
+    "VERSION": "0.1.0",
+    "DESCRIPTION": (
+        "Снимки рынка, история монет, личный watchlist и фоновые задачи. "
+        "Получите access через /api/v1/token/ и вставьте его в Authorize (jwtAuth) "
+        "без префикса Bearer. Refresh используется только в /api/v1/token/refresh/. "
+        "Все примеры вымышленные и не содержат действующих токенов."
+    ),
+    "COMPONENT_SPLIT_REQUEST": True,
+    "SERVE_INCLUDE_SCHEMA": False,
+    "SWAGGER_UI_DIST": "SIDECAR",
+    "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
+    "SWAGGER_UI_SETTINGS": {
+        "deepLinking": True,
+        "persistAuthorization": False,
+        "validatorUrl": None,
+    },
 }

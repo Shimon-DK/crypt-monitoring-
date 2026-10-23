@@ -33,6 +33,39 @@ def environment():
     return instance
 
 
+def test_cache_url_is_owned_and_separate_from_celery(environment):
+    values = environment.environment()
+    assert bool(values["DJANGO_THROTTLE_CACHE_URL"] == environment.redis_url(3))
+
+
+def test_public_inspection_and_owner_verification(environment, monkeypatch):
+    data = {
+        "Id": "owned-id",
+        "Config": {"Labels": {isolation.LABEL: environment.nonce}},
+    }
+    inspect = Mock(return_value=json.dumps([data]))
+    monkeypatch.setattr(isolation, "docker", inspect)
+    actual = environment.inspect_container("owned-id")
+    assert actual == data
+    inspect.assert_called_once_with("inspect", "owned-id")
+    environment.verify_owner(actual["Config"])
+    with pytest.raises(IsolationError):
+        environment.verify_owner({"Labels": {isolation.LABEL: "foreign"}})
+
+
+@pytest.mark.parametrize("fault", ["backend", "location"])
+def test_foreign_cache_is_rejected(isolated_services, settings, fault):
+    configuration = settings.CACHES["default"].copy()
+    if fault == "backend":
+        configuration["BACKEND"] = "django.core.cache.backends.locmem.LocMemCache"
+    else:
+        configuration["LOCATION"] = "redis://127.0.0.1:6379/3"
+    settings.CACHES = {"default": configuration}
+
+    with pytest.raises(IsolationError):
+        isolated_services.validate_settings()
+
+
 @pytest.mark.parametrize(
     "configuration",
     [
@@ -340,13 +373,14 @@ def test_explicit_parameters_dominate_basic_libpq_environment(
     assert bool(actual == database_parameters)
 
 
-@pytest.mark.parametrize("fault", ["owner", "network", "mount", "port"])
+@pytest.mark.parametrize("fault", ["owner", "network", "external", "mount", "port"])
 def test_docker_inspection_rejects_foreign_resources(environment, monkeypatch, fault):
     environment.network_id = "network-id"
     environment.containers = {"redis": "container-id"}
     network = {
         "Id": "network-id",
         "Driver": "bridge",
+        "Internal": False,
         "Labels": {isolation.LABEL: environment.nonce},
     }
     labels = {isolation.LABEL: environment.nonce}
@@ -367,6 +401,8 @@ def test_docker_inspection_rejects_foreign_resources(environment, monkeypatch, f
         labels[isolation.LABEL] = "foreign"
     elif fault == "network":
         network["Id"] = "foreign-network"
+    elif fault == "external":
+        network["Internal"] = True
     elif fault == "mount":
         mounts.append({"Type": "bind"})
     else:

@@ -12,7 +12,7 @@ from crypto.serializers import CoinPriceSerializer
 
 pytestmark = pytest.mark.django_db
 
-URL = "/api/analytics/volume-leaders/"
+URL = "/api/v1/analytics/volume-leaders/"
 TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 COIN_FIELDS = {
     "id",
@@ -182,7 +182,7 @@ def test_volume_leaders_view_delegates_to_service(
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [coin.pk]
     get_coins.assert_called_once_with()
-    assert reverse("volume-leaders") == URL
+    assert reverse("volume-leaders", kwargs={"version": "v1"}) == URL
 
 
 def test_loaded_volume_leaders_serialize_without_queries(

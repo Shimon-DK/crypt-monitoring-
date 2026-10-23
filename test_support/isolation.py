@@ -44,7 +44,8 @@ def docker(*arguments):
 class TemporaryServices:
     """Владеет только ресурсами, созданными этим экземпляром runner."""
 
-    def __init__(self):
+    def __init__(self, *, internal=False):
+        self.internal = internal
         self.nonce = uuid4().hex
         self.password = secrets.token_urlsafe(32)
         # Старые тесты ожидают это имя; владельца подтверждают ID и учетные данные.
@@ -53,21 +54,27 @@ class TemporaryServices:
         self.containers = {}
         self.ports = {}
 
-    def _inspect(self, container_id):
+    def inspect_container(self, container_id):
+        """Read Docker metadata; callers must verify ownership before using it."""
         return json.loads(docker("inspect", container_id))[0]
 
-    def _check_owner(self, resource):
+    def verify_owner(self, resource):
+        """Require the label assigned by this runner for a resource or Config."""
         if (resource.get("Labels") or {}).get(LABEL) != self.nonce:
             raise IsolationError("Принадлежность ресурса runner не подтверждена.")
 
     def verify(self):
         network = json.loads(docker("network", "inspect", self.network_id))[0]
-        self._check_owner(network)
-        if network["Driver"] != "bridge" or network["Id"] != self.network_id:
-            raise IsolationError("Требуется собственная мостовая сеть Docker.")
+        self.verify_owner(network)
+        if (
+            network["Driver"] != "bridge"
+            or network["Id"] != self.network_id
+            or bool(network.get("Internal")) != self.internal
+        ):
+            raise IsolationError("Тип собственной сети Docker не подтвержден.")
         for service, container_id in self.containers.items():
-            data = self._inspect(container_id)
-            self._check_owner(data["Config"])
+            data = self.inspect_container(container_id)
+            self.verify_owner(data["Config"])
             if data["Id"] != container_id or not data["State"]["Running"]:
                 raise IsolationError("Временный контейнер не подтвержден.")
             networks = data["NetworkSettings"]["Networks"].values()
@@ -78,6 +85,12 @@ class TemporaryServices:
             ):
                 raise IsolationError("Постоянные тома и привилегии запрещены.")
             port = "5432/tcp" if service == "postgres" else "6379/tcp"
+            if self.internal:
+                if data["HostConfig"].get("PortBindings") or data["NetworkSettings"][
+                    "Ports"
+                ].get(port):
+                    raise IsolationError("Публикация портов внутренней сети запрещена.")
+                continue
             bindings = data["HostConfig"]["PortBindings"].get(port)
             actual = data["NetworkSettings"]["Ports"].get(port)
             if not bindings or len(actual or []) != 1:
@@ -97,8 +110,7 @@ class TemporaryServices:
             self.network_id,
             "--label",
             f"{LABEL}={self.nonce}",
-            "-p",
-            f"127.0.0.1::{port}",
+            *([] if self.internal else ["-p", f"127.0.0.1::{port}"]),
             *arguments,
             image,
             *(
@@ -113,10 +125,11 @@ class TemporaryServices:
             ),
         )
         self.containers[service] = container_id
-        data = self._inspect(container_id)
-        self.ports[service] = int(
-            data["NetworkSettings"]["Ports"][f"{port}/tcp"][0]["HostPort"]
-        )
+        if not self.internal:
+            data = self.inspect_container(container_id)
+            self.ports[service] = int(
+                data["NetworkSettings"]["Ports"][f"{port}/tcp"][0]["HostPort"]
+            )
 
     def start(self):
         context = json.loads(docker("context", "inspect"))[0]
@@ -131,6 +144,7 @@ class TemporaryServices:
             "create",
             "--driver",
             "bridge",
+            *(["--internal"] if self.internal else []),
             "--label",
             f"{LABEL}={self.nonce}",
             "crypt9-" + self.nonce,
@@ -253,6 +267,10 @@ class TemporaryServices:
         ):
             self.validate_redis_url(getattr(settings, name), number)
         self.validate_redis_url(os.environ.get("CRYPT9_TEST_REDIS_URL"))
+        cache = settings.CACHES["default"]
+        if cache["BACKEND"] != "django.core.cache.backends.redis.RedisCache":
+            raise IsolationError("Для throttling требуется временный Redis cache.")
+        self.validate_redis_url(cache["LOCATION"], 3)
 
     def environment(self):
         return {
@@ -269,14 +287,15 @@ class TemporaryServices:
             "CELERY_BROKER_URL": self.redis_url(0),
             "CELERY_RESULT_BACKEND": self.redis_url(1),
             "CELERY_SNAPSHOT_LOCK_URL": self.redis_url(2),
+            "DJANGO_THROTTLE_CACHE_URL": self.redis_url(3),
         }
 
     def close(self):
         errors = []
         for container_id in reversed(list(self.containers.values())):
             try:
-                data = self._inspect(container_id)
-                self._check_owner(data["Config"])
+                data = self.inspect_container(container_id)
+                self.verify_owner(data["Config"])
                 if data["Id"] != container_id:
                     raise IsolationError("Удаление чужого контейнера запрещено.")
                 docker("rm", "-f", "-v", container_id)
@@ -285,7 +304,7 @@ class TemporaryServices:
         if self.network_id:
             try:
                 network = json.loads(docker("network", "inspect", self.network_id))[0]
-                self._check_owner(network)
+                self.verify_owner(network)
                 docker("network", "rm", self.network_id)
             except IsolationError as exc:
                 errors.append(exc)

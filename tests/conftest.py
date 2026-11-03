@@ -3,9 +3,38 @@ from contextlib import nullcontext
 from unittest.mock import Mock
 
 import pytest
+from django.conf import settings
+from django.core.cache import cache
+from django.core.management import call_command
+from django.test import override_settings
+from django.urls import reverse
 
 from collection import CryptoCollection
 from models import CryptoAsset
+
+
+@pytest.fixture
+def api_url():
+    def resolve_api_url(name, **kwargs):
+        return reverse(name, kwargs={"version": "v1", **kwargs})
+
+    return resolve_api_url
+
+
+@pytest.fixture(scope="session", autouse=True)
+def collected_static_files(tmp_path_factory):
+    # Production manifest is needed by Swagger templates even without a web server.
+    root = tmp_path_factory.mktemp("staticfiles")
+    # UserSettingsHolder otherwise hides SETTINGS_MODULE for the entire session.
+    with override_settings(STATIC_ROOT=root, SETTINGS_MODULE=settings.SETTINGS_MODULE):
+        call_command("collectstatic", interactive=False, verbosity=0)
+        yield root
+
+
+@pytest.fixture(autouse=True)
+def reset_throttle_cache(isolated_services):
+    # Очищаем только отдельную БД cache, подтвержденную изолированным runner.
+    cache.clear()
 
 
 @pytest.fixture

@@ -27,6 +27,7 @@ with (
             "CELERY_BROKER_URL": "memory://",
             "CELERY_RESULT_BACKEND": "cache+memory://",
             "CELERY_SNAPSHOT_LOCK_URL": "redis://127.0.0.1:1/0",
+            "DJANGO_THROTTLE_CACHE_URL": "redis://127.0.0.1:1/3",
         },
         clear=True,
     ),

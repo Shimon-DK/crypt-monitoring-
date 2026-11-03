@@ -14,8 +14,10 @@ pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture
-def user(django_user_model):
-    return django_user_model.objects.create_user(username="user_a")
+def user(django_user_model, request):
+    return django_user_model.objects.create_user(
+        username="user_a", is_staff=getattr(request, "param", False)
+    )
 
 
 @pytest.fixture
@@ -50,7 +52,9 @@ def provider(monkeypatch, settings):
 @pytest.mark.parametrize("method", ["get", "post", "delete"])
 def test_watchlist_requires_credentials(api_client, user, provider, method):
     item = WatchlistItem.objects.create(user=user, symbol="BTC")
-    path = f"/api/watchlist/{item.pk}/" if method == "delete" else "/api/watchlist/"
+    path = (
+        f"/api/v1/watchlist/{item.pk}/" if method == "delete" else "/api/v1/watchlist/"
+    )
 
     response = getattr(api_client, method)(path, {"symbol": "ETH"}, format="json")
 
@@ -74,11 +78,13 @@ def test_session_and_basic_do_not_authenticate_watchlist(
         user.save(update_fields=["password"])
         encoded = b64encode(f"{user.username}:{password}".encode()).decode()
         api_client.credentials(HTTP_AUTHORIZATION=f"Basic {encoded}")
-    public_response = api_client.get("/api/snapshots/")
+    public_response = api_client.get("/api/v1/snapshots/")
     assert public_response.status_code == 200
     assert public_response.renderer_context["request"].user == user
     item = WatchlistItem.objects.create(user=user, symbol="BTC")
-    path = f"/api/watchlist/{item.pk}/" if method == "delete" else "/api/watchlist/"
+    path = (
+        f"/api/v1/watchlist/{item.pk}/" if method == "delete" else "/api/v1/watchlist/"
+    )
 
     response = getattr(api_client, method)(path, {"symbol": "ETH"}, format="json")
 
@@ -88,13 +94,13 @@ def test_session_and_basic_do_not_authenticate_watchlist(
 
 
 def test_bearer_post_normalizes_symbol_and_uses_service(
-    authenticated_client, user, provider, monkeypatch
+    api_url, authenticated_client, user, provider, monkeypatch
 ):
     add_item = Mock(wraps=services.add_watchlist_item)
     monkeypatch.setattr(services, "add_watchlist_item", add_item)
 
     response = authenticated_client.post(
-        "/api/watchlist/", {"symbol": " btc "}, format="json"
+        api_url("watchlist-list"), {"symbol": " btc "}, format="json"
     )
 
     assert response.status_code == 201
@@ -106,9 +112,10 @@ def test_bearer_post_normalizes_symbol_and_uses_service(
     provider.symbol_exists.assert_called_once_with("BTC")
 
 
+@pytest.mark.parametrize("user", [False, True], indirect=True, ids=["user", "staff"])
 def test_body_and_query_cannot_replace_owner(authenticated_client, user, other_user):
     response = authenticated_client.post(
-        f"/api/watchlist/?user={other_user.pk}&user_id={other_user.pk}",
+        f"/api/v1/watchlist/?user={other_user.pk}&user_id={other_user.pk}",
         {
             "symbol": "ETH",
             "user": other_user.pk,
@@ -126,37 +133,37 @@ def test_body_and_query_cannot_replace_owner(authenticated_client, user, other_u
 
 
 def test_duplicate_returns_409_without_another_provider_call(
-    authenticated_client, provider
+    api_url, authenticated_client, provider
 ):
     first = authenticated_client.post(
-        "/api/watchlist/", {"symbol": "BTC"}, format="json"
+        api_url("watchlist-list"), {"symbol": "BTC"}, format="json"
     )
     assert first.status_code == 201
 
     response = authenticated_client.post(
-        "/api/watchlist/", {"symbol": " bTc "}, format="json"
+        api_url("watchlist-list"), {"symbol": " bTc "}, format="json"
     )
 
     assert response.status_code == 409
     assert response.json() == {
         "code": "duplicate_watchlist_item",
-        "detail": "Монета уже есть в списке отслеживания",
+        "error": "Монета уже есть в списке отслеживания",
     }
     assert WatchlistItem.objects.count() == 1
     provider.symbol_exists.assert_called_once_with("BTC")
 
 
-def test_unknown_symbol_returns_400(authenticated_client, provider):
+def test_unknown_symbol_returns_400(api_url, authenticated_client, provider):
     provider.symbol_exists.return_value = False
 
     response = authenticated_client.post(
-        "/api/watchlist/", {"symbol": "unknown"}, format="json"
+        api_url("watchlist-list"), {"symbol": "unknown"}, format="json"
     )
 
     assert response.status_code == 400
     assert response.json() == {
         "code": "unknown_symbol",
-        "detail": "Монета не найдена у провайдера",
+        "error": "Монета не найдена у провайдера",
     }
     assert WatchlistItem.objects.count() == 0
     provider.symbol_exists.assert_called_once_with("UNKNOWN")
@@ -165,15 +172,15 @@ def test_unknown_symbol_returns_400(authenticated_client, provider):
 @pytest.mark.parametrize(
     "symbol", [None, 1, 1.5, True, [], {}, "", "   ", "x" * 21, "ß" * 11]
 )
-def test_invalid_symbol_returns_400(authenticated_client, provider, symbol):
+def test_invalid_symbol_returns_400(api_url, authenticated_client, provider, symbol):
     response = authenticated_client.post(
-        "/api/watchlist/", {"symbol": symbol}, format="json"
+        api_url("watchlist-list"), {"symbol": symbol}, format="json"
     )
 
     assert response.status_code == 400
-    assert set(response.json()) == {"code", "detail"}
+    assert set(response.json()) == {"code", "error"}
     assert response.json()["code"] == "invalid_symbol"
-    assert response.json()["detail"] in {
+    assert response.json()["error"] in {
         "Symbol должен быть строкой",
         "Symbol должен содержать от 1 до 20 символов",
     }
@@ -183,36 +190,37 @@ def test_invalid_symbol_returns_400(authenticated_client, provider, symbol):
 
 @pytest.mark.parametrize("data", [{}, [], {"user": 1}])
 def test_missing_symbol_or_wrong_body_shape_returns_compact_error(
-    authenticated_client, provider, data
+    api_url, authenticated_client, provider, data
 ):
-    response = authenticated_client.post("/api/watchlist/", data, format="json")
+    response = authenticated_client.post(api_url("watchlist-list"), data, format="json")
 
     assert response.status_code == 400
-    assert response.json() == {
-        "code": "invalid_symbol",
-        "detail": "Передайте JSON-объект с полем symbol.",
-    }
+    assert set(response.json()) == {"error", "code"}
+    assert response.json()["code"] == "invalid_symbol"
+    assert response.json()["error"].startswith("Передайте JSON-объект с полем symbol.")
+    if isinstance(data, dict):
+        assert "symbol:" in response.json()["error"]
     assert WatchlistItem.objects.count() == 0
     provider.symbol_exists.assert_not_called()
 
 
-def test_provider_failure_returns_503(authenticated_client, provider):
+def test_provider_failure_returns_503(api_url, authenticated_client, provider):
     provider.symbol_exists.side_effect = ProviderUnavailableError("Ошибка API биржи")
 
     response = authenticated_client.post(
-        "/api/watchlist/", {"symbol": "BTC"}, format="json"
+        api_url("watchlist-list"), {"symbol": "BTC"}, format="json"
     )
 
     assert response.status_code == 503
     assert response.json() == {
         "code": "provider_unavailable",
-        "detail": "Провайдер временно недоступен. Повторите запрос позже.",
+        "error": "Провайдер временно недоступен. Повторите запрос позже.",
     }
     assert WatchlistItem.objects.count() == 0
 
 
 def test_creation_uses_configured_provider_factory(
-    authenticated_client, settings, monkeypatch, provider
+    api_url, authenticated_client, settings, monkeypatch, provider
 ):
     settings.EXCHANGE_PROVIDER = "coinmarketcap"
     settings.COINMARKETCAP_API_KEY = "test-key"
@@ -220,7 +228,7 @@ def test_creation_uses_configured_provider_factory(
     monkeypatch.setattr("provider_factory.create_provider", factory)
 
     response = authenticated_client.post(
-        "/api/watchlist/", {"symbol": "BTC"}, format="json"
+        api_url("watchlist-list"), {"symbol": "BTC"}, format="json"
     )
 
     assert response.status_code == 201
@@ -234,7 +242,7 @@ def test_same_symbol_is_allowed_for_another_user(
     other_item = WatchlistItem.objects.create(user=other_user, symbol="BTC")
 
     response = authenticated_client.post(
-        "/api/watchlist/", {"symbol": "BTC"}, format="json"
+        "/api/v1/watchlist/", {"symbol": "BTC"}, format="json"
     )
 
     assert response.status_code == 201
@@ -242,6 +250,7 @@ def test_same_symbol_is_allowed_for_another_user(
     assert WatchlistItem.objects.filter(pk=other_item.pk, user=other_user).exists()
 
 
+@pytest.mark.parametrize("user", [False, True], indirect=True, ids=["user", "staff"])
 def test_list_is_paginated_ordered_and_isolated(
     authenticated_client, user, other_user, monkeypatch, provider
 ):
@@ -256,7 +265,7 @@ def test_list_is_paginated_ordered_and_isolated(
     monkeypatch.setattr(services, "list_watchlist_items", list_items)
 
     response = authenticated_client.get(
-        "/api/watchlist/",
+        "/api/v1/watchlist/",
         {"user": other_user.pk, "user_id": other_user.pk, "ordering": "-id"},
     )
 
@@ -265,20 +274,25 @@ def test_list_is_paginated_ordered_and_isolated(
     assert set(first) == {"count", "next", "previous", "results"}
     assert first["count"] == 23
     assert first["previous"] is None
-    assert len(first["results"]) == 20
+    assert len(first["results"]) == 10
     second_response = authenticated_client.get(first["next"])
     assert second_response.status_code == 200
     second = second_response.json()
     assert second["count"] == 23
-    assert second["next"] is None
-    assert len(second["results"]) == 3
-    assert first["results"] + second["results"] == [
+    assert second["next"] is not None
+    assert len(second["results"]) == 10
+    third_response = authenticated_client.get(second["next"])
+    assert third_response.status_code == 200
+    third = third_response.json()
+    assert third["count"] == 23 and third["next"] is None
+    assert len(third["results"]) == 3
+    assert first["results"] + second["results"] + third["results"] == [
         {"id": item.pk, "symbol": item.symbol} for item in own_items
     ]
-    repeated = authenticated_client.get("/api/watchlist/").json()
+    repeated = authenticated_client.get("/api/v1/watchlist/").json()
     assert repeated["results"] == first["results"]
     assert all(call.kwargs == {"user": user} for call in list_items.call_args_list)
-    assert list_items.call_count == 3
+    assert list_items.call_count == 4
     provider.symbol_exists.assert_not_called()
 
 
@@ -293,20 +307,21 @@ def test_list_with_jwt_uses_three_queries_and_excludes_other_users(
         own_items.append(WatchlistItem.objects.create(user=user, symbol=f"COIN{index}"))
 
     with django_assert_num_queries(3):
-        response = authenticated_client.get("/api/watchlist/")
+        response = authenticated_client.get("/api/v1/watchlist/")
         assert response.status_code == 200
-        assert response.json() == {
-            "count": item_count,
-            "next": None,
-            "previous": None,
-            "results": [{"id": item.pk, "symbol": item.symbol} for item in own_items],
-        }
+        body = response.json()
+        assert body["count"] == item_count
+        assert (body["next"] is not None) == (item_count > 10)
+        assert body["previous"] is None
+        assert body["results"] == [
+            {"id": item.pk, "symbol": item.symbol} for item in own_items[:10]
+        ]
 
 
 def test_empty_list_does_not_include_other_user(authenticated_client, other_user):
     WatchlistItem.objects.create(user=other_user, symbol="BTC")
 
-    response = authenticated_client.get("/api/watchlist/")
+    response = authenticated_client.get("/api/v1/watchlist/")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -317,6 +332,7 @@ def test_empty_list_does_not_include_other_user(authenticated_client, other_user
     }
 
 
+@pytest.mark.parametrize("user", [False, True], indirect=True, ids=["user", "staff"])
 def test_delete_own_item_uses_service(
     authenticated_client, user, monkeypatch, provider
 ):
@@ -324,18 +340,19 @@ def test_delete_own_item_uses_service(
     remove_item = Mock(wraps=services.remove_watchlist_item)
     monkeypatch.setattr(services, "remove_watchlist_item", remove_item)
 
-    response = authenticated_client.delete(f"/api/watchlist/{item.pk}/")
+    response = authenticated_client.delete(f"/api/v1/watchlist/{item.pk}/")
 
     assert response.status_code == 204
     assert response.content == b""
     assert not WatchlistItem.objects.filter(pk=item.pk).exists()
     remove_item.assert_called_once_with(user=user, item_id=str(item.pk))
     provider.symbol_exists.assert_not_called()
-    repeated = authenticated_client.delete(f"/api/watchlist/{item.pk}/")
+    repeated = authenticated_client.delete(f"/api/v1/watchlist/{item.pk}/")
     assert repeated.status_code == 404
     assert repeated.json()["code"] == "watchlist_item_not_found"
 
 
+@pytest.mark.parametrize("user", [False, True], indirect=True, ids=["user", "staff"])
 def test_foreign_and_missing_delete_are_identical(
     authenticated_client, user, other_user
 ):
@@ -343,11 +360,11 @@ def test_foreign_and_missing_delete_are_identical(
     other_item = WatchlistItem.objects.create(user=other_user, symbol="BTC")
 
     foreign = authenticated_client.delete(
-        f"/api/watchlist/{other_item.pk}/?user={other_user.pk}&user_id={other_user.pk}",
+        f"/api/v1/watchlist/{other_item.pk}/?user={other_user.pk}&user_id={other_user.pk}",
         {"user": other_user.pk, "user_id": other_user.pk},
         format="json",
     )
-    missing = authenticated_client.delete(f"/api/watchlist/{other_item.pk + 1000}/")
+    missing = authenticated_client.delete(f"/api/v1/watchlist/{other_item.pk + 1000}/")
 
     assert foreign.status_code == missing.status_code == 404
     assert (
@@ -355,7 +372,7 @@ def test_foreign_and_missing_delete_are_identical(
         == missing.json()
         == {
             "code": "watchlist_item_not_found",
-            "detail": "Запись списка отслеживания не найдена",
+            "error": "Запись списка отслеживания не найдена",
         }
     )
     assert WatchlistItem.objects.filter(pk=own_item.pk).exists()
@@ -369,7 +386,7 @@ def test_detail_operations_other_than_delete_are_unavailable(
     item = WatchlistItem.objects.create(user=user, symbol="BTC")
 
     response = getattr(authenticated_client, method)(
-        f"/api/watchlist/{item.pk}/", {"symbol": "ETH"}, format="json"
+        f"/api/v1/watchlist/{item.pk}/", {"symbol": "ETH"}, format="json"
     )
 
     assert response.status_code == 405
@@ -381,9 +398,9 @@ def test_detail_operations_other_than_delete_are_unavailable(
 def test_crypt6_endpoints_still_allow_anonymous_access(api_client, route):
     snapshot = Snapshot.objects.create()
     paths = {
-        "snapshots": "/api/snapshots/",
-        "snapshot_detail": f"/api/snapshots/{snapshot.pk}/",
-        "coins": "/api/coins/",
+        "snapshots": "/api/v1/snapshots/",
+        "snapshot_detail": f"/api/v1/snapshots/{snapshot.pk}/",
+        "coins": "/api/v1/coins/",
     }
 
     response = api_client.get(paths[route])
@@ -393,8 +410,8 @@ def test_crypt6_endpoints_still_allow_anonymous_access(api_client, route):
 
 
 def test_api_root_contains_watchlist(api_client):
-    response = api_client.get("/api/")
+    response = api_client.get("/api/v1/")
 
     assert response.status_code == 200
     assert set(response.json()) == {"snapshots", "coins", "watchlist"}
-    assert urlsplit(response.json()["watchlist"]).path == "/api/watchlist/"
+    assert urlsplit(response.json()["watchlist"]).path == "/api/v1/watchlist/"

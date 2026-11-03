@@ -12,7 +12,7 @@ from crypto.serializers import MarketStatsSerializer
 
 pytestmark = pytest.mark.django_db
 
-URL = "/api/analytics/market-stats/"
+URL = "/api/v1/analytics/market-stats/"
 TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 EMPTY_STATS: services.MarketStats = {
     "min_price": None,
@@ -53,19 +53,19 @@ def coin_factory():
     return create_coin
 
 
-def test_market_stats_without_snapshots(api_client):
-    response = api_client.get(URL)
+def test_market_stats_without_snapshots(api_url, api_client):
+    response = api_client.get(api_url("market-stats"))
 
     assert response.status_code == 200
     assert response.json() == EMPTY_STATS
 
 
-def test_empty_latest_snapshot_does_not_fall_back(api_client, coin_factory):
+def test_empty_latest_snapshot_does_not_fall_back(api_url, api_client, coin_factory):
     older = Snapshot.objects.create(created_at=TIMESTAMP - timedelta(days=1))
     coin_factory(older, price=999.0, market_cap=999.0)
     Snapshot.objects.create(created_at=TIMESTAMP)
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("market-stats"))
 
     assert response.status_code == 200
     assert response.json() == EMPTY_STATS
@@ -121,21 +121,21 @@ def test_empty_latest_snapshot_does_not_fall_back(api_client, coin_factory):
         ),
     ],
 )
-def test_market_stats_aggregates(api_client, coin_factory, rows, expected):
+def test_market_stats_aggregates(api_url, api_client, coin_factory, rows, expected):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     for index, (price, market_cap) in enumerate(rows):
         coin_factory(
             snapshot, price=price, market_cap=market_cap, symbol=f"COIN{index}"
         )
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("market-stats"))
 
     assert response.status_code == 200
     assert set(response.json()) == set(EMPTY_STATS)
     assert response.json() == pytest.approx(expected, rel=1e-12, abs=1e-12)
 
 
-def test_market_stats_uses_timestamp_before_id(api_client, coin_factory):
+def test_market_stats_uses_timestamp_before_id(api_url, api_client, coin_factory):
     latest = Snapshot.objects.create(created_at=TIMESTAMP)
     coin_factory(latest, price=25.0, market_cap=250.0)
     older_with_larger_id = Snapshot.objects.create(
@@ -143,7 +143,7 @@ def test_market_stats_uses_timestamp_before_id(api_client, coin_factory):
     )
     coin_factory(older_with_larger_id, price=999.0, market_cap=999.0)
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("market-stats"))
 
     assert response.json() == {
         "min_price": 25.0,
@@ -153,13 +153,13 @@ def test_market_stats_uses_timestamp_before_id(api_client, coin_factory):
     }
 
 
-def test_market_stats_breaks_timestamp_ties_by_id(api_client, coin_factory):
+def test_market_stats_breaks_timestamp_ties_by_id(api_url, api_client, coin_factory):
     first = Snapshot.objects.create(created_at=TIMESTAMP)
     coin_factory(first, price=999.0, market_cap=999.0)
     second = Snapshot.objects.create(created_at=TIMESTAMP)
     coin_factory(second, price=5.0, market_cap=50.0)
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("market-stats"))
 
     assert response.json() == {
         "min_price": 5.0,
@@ -170,8 +170,8 @@ def test_market_stats_breaks_timestamp_ties_by_id(api_client, coin_factory):
 
 
 @pytest.mark.parametrize("method", ["head", "options"])
-def test_market_stats_head_and_options(api_client, method):
-    response = getattr(api_client, method)(URL)
+def test_market_stats_head_and_options(api_url, api_client, method):
+    response = getattr(api_client, method)(api_url("market-stats"))
 
     assert response.status_code == 200
     assert set(response["Allow"].split(", ")) == {"GET", "HEAD", "OPTIONS"}
@@ -182,12 +182,14 @@ def test_market_stats_head_and_options(api_client, method):
 
 
 @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
-def test_market_stats_rejects_writes(api_client, coin_factory, method):
+def test_market_stats_rejects_writes(api_url, api_client, coin_factory, method):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     coin = coin_factory(snapshot)
     before = list(CoinPrice.objects.values())
 
-    response = getattr(api_client, method)(URL, {"price": 999.0}, format="json")
+    response = getattr(api_client, method)(
+        api_url("market-stats"), {"price": 999.0}, format="json"
+    )
 
     assert response.status_code == 405
     assert list(CoinPrice.objects.values()) == before
@@ -196,11 +198,13 @@ def test_market_stats_rejects_writes(api_client, coin_factory, method):
 
 
 @pytest.mark.parametrize("response_format", ["json", "api"])
-def test_market_stats_public_rendering(api_client, coin_factory, response_format):
+def test_market_stats_public_rendering(
+    api_url, api_client, coin_factory, response_format
+):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     coin_factory(snapshot)
 
-    response = api_client.get(URL, {"format": response_format})
+    response = api_client.get(api_url("market-stats"), {"format": response_format})
 
     assert response.status_code == 200
     if response_format == "json":
@@ -212,7 +216,7 @@ def test_market_stats_public_rendering(api_client, coin_factory, response_format
         assert b"total_market_cap" in response.content
 
 
-def test_market_stats_view_delegates_to_service(api_client, monkeypatch):
+def test_market_stats_view_delegates_to_service(api_url, api_client, monkeypatch):
     stats = {
         "min_price": 1.0,
         "max_price": 3.0,
@@ -222,12 +226,12 @@ def test_market_stats_view_delegates_to_service(api_client, monkeypatch):
     get_stats = Mock(return_value=stats)
     monkeypatch.setattr(services, "get_market_stats", get_stats)
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("market-stats"))
 
     assert response.status_code == 200
     assert response.json() == stats
     get_stats.assert_called_once_with()
-    assert reverse("market-stats") == URL
+    assert reverse("market-stats", kwargs={"version": "v1"}) == URL
 
 
 def test_market_stats_serializer_does_not_query(django_assert_num_queries):
@@ -245,7 +249,7 @@ def test_market_stats_serializer_does_not_query(django_assert_num_queries):
 
 @pytest.mark.parametrize("coin_count", [None, 0, 1, 10, 100])
 def test_market_stats_query_budget(
-    api_client, coin_factory, coin_count, django_assert_num_queries
+    api_url, api_client, coin_factory, coin_count, django_assert_num_queries
 ):
     if coin_count is not None:
         snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
@@ -255,7 +259,7 @@ def test_market_stats_query_budget(
     # По измерениям: выбор последнего Snapshot - один SQL, агрегаты - еще один.
     expected_queries = 1 if coin_count is None else 2
     with django_assert_num_queries(expected_queries) as queries:
-        response = api_client.get(URL, {"format": "json"})
+        response = api_client.get(api_url("market-stats"), {"format": "json"})
         assert response.status_code == 200
         body = response.json()
 

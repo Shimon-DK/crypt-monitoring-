@@ -113,16 +113,3 @@ def list_top_movers() -> QuerySet[CoinPrice]:
 
 def list_volume_leaders() -> QuerySet[CoinPrice]:
     return _latest_snapshot_prices().order_by("-total_volume", "id")[:10]
-
-
-def filter_coin_prices(
-    *,
-    queryset: QuerySet[CoinPrice],
-    min_price: float | None = None,
-    max_price: float | None = None,
-) -> QuerySet[CoinPrice]:
-    if min_price is not None:
-        queryset = queryset.filter(price__gte=min_price)
-    if max_price is not None:
-        queryset = queryset.filter(price__lte=max_price)
-    return queryset

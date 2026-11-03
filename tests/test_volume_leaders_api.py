@@ -12,7 +12,7 @@ from crypto.serializers import CoinPriceSerializer
 
 pytestmark = pytest.mark.django_db
 
-URL = "/api/analytics/volume-leaders/"
+URL = "/api/v1/analytics/volume-leaders/"
 TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 COIN_FIELDS = {
     "id",
@@ -56,25 +56,25 @@ def coin_factory():
     return create_coin
 
 
-def test_volume_leaders_without_snapshots(api_client):
-    response = api_client.get(URL)
+def test_volume_leaders_without_snapshots(api_url, api_client):
+    response = api_client.get(api_url("volume-leaders"))
 
     assert response.status_code == 200
     assert response.json() == []
 
 
-def test_empty_latest_snapshot_does_not_fall_back(api_client, coin_factory):
+def test_empty_latest_snapshot_does_not_fall_back(api_url, api_client, coin_factory):
     older = Snapshot.objects.create(created_at=TIMESTAMP - timedelta(days=1))
     coin_factory(older, total_volume=999.0)
     Snapshot.objects.create(created_at=TIMESTAMP)
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("volume-leaders"))
 
     assert response.status_code == 200
     assert response.json() == []
 
 
-def test_volume_leaders_order_zeros_and_exact_fields(api_client, coin_factory):
+def test_volume_leaders_order_zeros_and_exact_fields(api_url, api_client, coin_factory):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     volumes = [5.0, 0.0, 12.0, 100.0, 1.0]
     coins = [
@@ -82,7 +82,7 @@ def test_volume_leaders_order_zeros_and_exact_fields(api_client, coin_factory):
         for index, volume in enumerate(volumes)
     ]
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("volume-leaders"))
 
     assert response.status_code == 200
     assert response.json() == [
@@ -101,7 +101,7 @@ def test_volume_leaders_order_zeros_and_exact_fields(api_client, coin_factory):
 
 @pytest.mark.parametrize("volume", [0.0, 100.0])
 def test_volume_leaders_ties_at_limit_use_id_not_symbol(
-    api_client, coin_factory, volume
+    api_url, api_client, coin_factory, volume
 ):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     coins = [
@@ -109,13 +109,13 @@ def test_volume_leaders_ties_at_limit_use_id_not_symbol(
         for index in range(15)
     ]
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("volume-leaders"))
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [coin.pk for coin in coins[:10]]
 
 
-def test_volume_leaders_uses_timestamp_before_id(api_client, coin_factory):
+def test_volume_leaders_uses_timestamp_before_id(api_url, api_client, coin_factory):
     latest = Snapshot.objects.create(created_at=TIMESTAMP)
     latest_coin = coin_factory(latest, total_volume=0.0)
     older_with_larger_id = Snapshot.objects.create(
@@ -123,30 +123,32 @@ def test_volume_leaders_uses_timestamp_before_id(api_client, coin_factory):
     )
     coin_factory(older_with_larger_id, total_volume=999.0)
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("volume-leaders"))
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [latest_coin.pk]
 
 
-def test_volume_leaders_breaks_snapshot_timestamp_ties_by_id(api_client, coin_factory):
+def test_volume_leaders_breaks_snapshot_timestamp_ties_by_id(
+    api_url, api_client, coin_factory
+):
     older = Snapshot.objects.create(created_at=TIMESTAMP)
     coin_factory(older, total_volume=999.0)
     latest = Snapshot.objects.create(created_at=TIMESTAMP)
     latest_coin = coin_factory(latest, total_volume=0.0)
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("volume-leaders"))
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [latest_coin.pk]
 
 
 @pytest.mark.parametrize("method", ["head", "options"])
-def test_volume_leaders_head_and_options(api_client, coin_factory, method):
+def test_volume_leaders_head_and_options(api_url, api_client, coin_factory, method):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     coin_factory(snapshot)
 
-    response = getattr(api_client, method)(URL)
+    response = getattr(api_client, method)(api_url("volume-leaders"))
 
     assert response.status_code == 200
     assert set(response["Allow"].split(", ")) == {"GET", "HEAD", "OPTIONS"}
@@ -157,12 +159,14 @@ def test_volume_leaders_head_and_options(api_client, coin_factory, method):
 
 
 @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
-def test_volume_leaders_rejects_writes(api_client, coin_factory, method):
+def test_volume_leaders_rejects_writes(api_url, api_client, coin_factory, method):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     coin_factory(snapshot)
     before = list(CoinPrice.objects.values())
 
-    response = getattr(api_client, method)(URL, {"total_volume": 999.0}, format="json")
+    response = getattr(api_client, method)(
+        api_url("volume-leaders"), {"total_volume": 999.0}, format="json"
+    )
 
     assert response.status_code == 405
     assert list(CoinPrice.objects.values()) == before
@@ -170,19 +174,19 @@ def test_volume_leaders_rejects_writes(api_client, coin_factory, method):
 
 
 def test_volume_leaders_view_delegates_to_service(
-    api_client, coin_factory, monkeypatch
+    api_url, api_client, coin_factory, monkeypatch
 ):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     coin = coin_factory(snapshot)
     get_coins = Mock(return_value=[coin])
     monkeypatch.setattr(services, "list_volume_leaders", get_coins)
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("volume-leaders"))
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [coin.pk]
     get_coins.assert_called_once_with()
-    assert reverse("volume-leaders") == URL
+    assert reverse("volume-leaders", kwargs={"version": "v1"}) == URL
 
 
 def test_loaded_volume_leaders_serialize_without_queries(
@@ -202,7 +206,12 @@ def test_loaded_volume_leaders_serialize_without_queries(
 @pytest.mark.parametrize("coin_count", [None, 0, 1, 5, 10, 15, 100])
 @pytest.mark.parametrize("response_format", ["json", "api"])
 def test_volume_leaders_query_budget(
-    api_client, coin_factory, coin_count, response_format, django_assert_num_queries
+    api_url,
+    api_client,
+    coin_factory,
+    coin_count,
+    response_format,
+    django_assert_num_queries,
 ):
     coins = []
     if coin_count is not None:
@@ -215,7 +224,9 @@ def test_volume_leaders_query_budget(
     # Бюджет включает формирование ответа; без Snapshot выборка цен не выполняется.
     expected_queries = 1 if coin_count is None else 2
     with django_assert_num_queries(expected_queries) as queries:
-        response = api_client.get(URL, {"format": response_format})
+        response = api_client.get(
+            api_url("volume-leaders"), {"format": response_format}
+        )
         assert response.status_code == 200
         assert response.is_rendered
         assert response.content

@@ -257,6 +257,7 @@ def assert_error(response, status, code):
             "Публичная ошибка.",
             "public_error",
         ),
+        ({"detail": "Публичная ошибка.", "code": 123}, "Публичная ошибка.", None),
     ],
     ids=[
         "detail",
@@ -267,6 +268,7 @@ def assert_error(response, status, code):
         "empty-list",
         "envelope",
         "detail-code",
+        "detail-non-string-code",
     ],
 )
 def test_direct_drf_errors_are_normalized_without_duplicate_logs(
@@ -653,6 +655,146 @@ def test_api_security_400_without_exception_has_safe_status_log(
     for secret in values.values():
         assert bool(secret not in text)
         assert bool(secret not in repr(record.__dict__))
+
+
+@pytest.mark.parametrize("debug", [False, True])
+@pytest.mark.parametrize(
+    "path,status,logger_name",
+    [
+        ("/api/plain-bad-request/bad_request/", 400, "django"),
+        ("/api/plain-bad-request/suspicious/", 400, "django.security"),
+        ("/api/plain-sensitive-error/", 500, "django"),
+    ],
+)
+def test_downstream_handlers_never_receive_sensitive_records(
+    settings, debug, path, status, logger_name, sensitive_request, api_error_logs
+):
+    settings.DEBUG = debug
+    values, headers = sensitive_request
+    received = []
+
+    class Observer(logging.Handler):
+        def emit(self, record):
+            received.append(record.__dict__.copy())
+
+    observer = Observer()
+    downstream = logging.getLogger(logger_name)
+    downstream.addHandler(observer)
+    try:
+        client = APIClient()
+        client.raise_request_exception = False
+        response = client.post(
+            path + "?access_token=" + values["query"], values, format="json", **headers
+        )
+    finally:
+        downstream.removeHandler(observer)
+        observer.close()
+
+    assert response.status_code == status
+    if logger_name == "django.security":
+        assert len(received) == 1
+        assert received[0]["status_code"] == 400
+        assert received[0]["levelno"] == logging.ERROR
+        assert received[0]["request"] is None
+        assert received[0]["exc_info"] is None
+    else:
+        assert not received
+    for secret in values.values():
+        assert secret not in repr(received)
+        assert secret not in response.content.decode()
+
+
+@pytest.mark.parametrize("debug", [False, True])
+@pytest.mark.parametrize("name", ["django.security", "django.security.ExtraProbe"])
+@pytest.mark.parametrize("with_exception", [False, True])
+@pytest.mark.parametrize("level", [logging.WARNING, logging.ERROR])
+def test_security_500_does_not_leak_to_additional_handler(
+    settings, debug, name, with_exception, level, rf, sensitive_request, api_error_logs
+):
+    settings.DEBUG = debug
+    values, headers = sensitive_request
+    request = rf.post("/api/v1/coins/?token=" + values["query"], values, **headers)
+    received = []
+
+    class Observer(logging.Handler):
+        def emit(self, record):
+            received.append((record, record.__dict__.copy()))
+
+    observer = Observer()
+    parent = logging.getLogger("django.security")
+    parent.addHandler(observer)
+    try:
+        try:
+            raise ValueError(values["secret"])
+        except ValueError:
+            logging.getLogger(name).log(
+                level,
+                "private message: %s",
+                values["password"],
+                exc_info=with_exception,
+                extra={
+                    "status_code": 500,
+                    "request": request,
+                    "private_extra": values["api_key"],
+                },
+            )
+    finally:
+        parent.removeHandler(observer)
+        observer.close()
+
+    _, output = api_error_logs
+    assert len(received) == 1
+    record, fields = received[0]
+    assert record.levelno == level and fields["status_code"] == 500
+    assert fields["request"] is None
+    assert fields["exc_info"] is None and fields["exc_text"] is None
+    assert fields["stack_info"] is None and "private_extra" not in fields
+    assert "secret" not in record.getMessage()
+    assert output.getvalue().count("API ") == 1
+    for secret in values.values():
+        assert secret not in repr(fields)
+        assert secret not in output.getvalue()
+
+
+@pytest.mark.parametrize("debug", [False, True])
+def test_non_api_security_500_keeps_original_record(
+    settings, debug, rf, sensitive_request, api_error_logs
+):
+    settings.DEBUG = debug
+    values, headers = sensitive_request
+    request = rf.post("/outside/", values, **headers)
+    received = []
+
+    class Observer(logging.Handler):
+        def emit(self, record):
+            received.append(record.__dict__.copy())
+
+    observer = Observer()
+    parent = logging.getLogger("django.security")
+    parent.addHandler(observer)
+    try:
+        try:
+            raise ValueError(values["secret"])
+        except ValueError:
+            logging.getLogger("django.security.ExtraProbe").error(
+                values["password"],
+                exc_info=True,
+                extra={
+                    "status_code": 500,
+                    "request": request,
+                    "private_extra": values["api_key"],
+                },
+            )
+    finally:
+        parent.removeHandler(observer)
+        observer.close()
+
+    assert len(received) == 1
+    assert received[0]["msg"] == values["password"]
+    assert received[0]["request"] is request and received[0]["exc_info"]
+    assert received[0]["private_extra"] == values["api_key"]
+    _, output = api_error_logs
+    assert not output.getvalue()
 
 
 @pytest.mark.parametrize("debug", [False, True])

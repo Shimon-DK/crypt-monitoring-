@@ -47,8 +47,8 @@ def mixed_history(snapshot):
     return [earliest_coin, ether, middle_coin, wrapped, latest_coin]
 
 
-def test_empty_coin_history_is_paginated(api_client):
-    response = api_client.get("/api/v1/coins/")
+def test_empty_coin_history_is_paginated(api_url, api_client):
+    response = api_client.get(api_url("coin-history-list"))
 
     assert response.status_code == 200
     assert response.json() == {
@@ -58,10 +58,12 @@ def test_empty_coin_history_is_paginated(api_client):
     }
 
 
-def test_coin_history_has_exact_fields_and_snapshot_timestamp(api_client, snapshot):
+def test_coin_history_has_exact_fields_and_snapshot_timestamp(
+    api_url, api_client, snapshot
+):
     coin = create_coin(snapshot)
 
-    response = api_client.get("/api/v1/coins/")
+    response = api_client.get(api_url("coin-history-list"))
 
     assert response.status_code == 200
     assert set(response.json()) == {"next", "previous", "results"}
@@ -95,8 +97,10 @@ def test_history_timestamp_is_read_only(snapshot):
 
 
 @pytest.mark.parametrize("symbol", ["BTC", "btc", "bTc"])
-def test_symbol_filter_is_case_insensitive_and_exact(api_client, mixed_history, symbol):
-    response = api_client.get("/api/v1/coins/", {"symbol": symbol})
+def test_symbol_filter_is_case_insensitive_and_exact(
+    api_url, api_client, mixed_history, symbol
+):
+    response = api_client.get(api_url("coin-history-list"), {"symbol": symbol})
 
     assert response.status_code == 200
     body = response.json()
@@ -108,8 +112,8 @@ def test_symbol_filter_is_case_insensitive_and_exact(api_client, mixed_history, 
     assert len({row["snapshot"] for row in body["results"]}) == 3
 
 
-def test_unknown_symbol_returns_empty_history(api_client, mixed_history):
-    response = api_client.get("/api/v1/coins/", {"symbol": "UNKNOWN"})
+def test_unknown_symbol_returns_empty_history(api_url, api_client, mixed_history):
+    response = api_client.get(api_url("coin-history-list"), {"symbol": "UNKNOWN"})
 
     assert response.status_code == 200
     assert response.json() == {
@@ -120,8 +124,10 @@ def test_unknown_symbol_returns_empty_history(api_client, mixed_history):
 
 
 @pytest.mark.parametrize("params", [{}, {"symbol": ""}])
-def test_absent_or_empty_symbol_returns_all_history(api_client, mixed_history, params):
-    response = api_client.get("/api/v1/coins/", params)
+def test_absent_or_empty_symbol_returns_all_history(
+    api_url, api_client, mixed_history, params
+):
+    response = api_client.get(api_url("coin-history-list"), params)
 
     assert response.status_code == 200
     assert "count" not in response.json()
@@ -131,7 +137,7 @@ def test_absent_or_empty_symbol_returns_all_history(api_client, mixed_history, p
 
 
 def test_history_order_uses_timestamp_then_snapshot_id_then_coin_id(
-    api_client, snapshot
+    api_url, api_client, snapshot
 ):
     tied_snapshot = Snapshot.objects.create(created_at=snapshot.created_at)
     earlier = Snapshot.objects.create(
@@ -144,7 +150,7 @@ def test_history_order_uses_timestamp_then_snapshot_id_then_coin_id(
     second_coin = create_coin(snapshot, symbol="AAA")
     earlier_coin = create_coin(earlier)
 
-    response = api_client.get("/api/v1/coins/")
+    response = api_client.get(api_url("coin-history-list"))
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()["results"]] == [
@@ -158,7 +164,7 @@ def test_history_order_uses_timestamp_then_snapshot_id_then_coin_id(
 
 @pytest.mark.parametrize("symbol", [None, "bTc"])
 def test_history_cursor_pagination_filters_first_and_keeps_symbol(
-    api_client, snapshot, symbol
+    api_url, api_client, snapshot, symbol
 ):
     coins = []
     for index in range(25):
@@ -174,7 +180,7 @@ def test_history_cursor_pagination_filters_first_and_keeps_symbol(
     ]
     params = {} if symbol is None else {"symbol": symbol}
 
-    first = api_client.get("/api/v1/coins/", params)
+    first = api_client.get(api_url("coin-history-list"), params)
 
     assert first.status_code == 200
     first_body = first.json()
@@ -213,14 +219,14 @@ def test_history_cursor_pagination_filters_first_and_keeps_symbol(
 
 @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
 def test_coin_history_rejects_writes_without_changing_database(
-    api_client, snapshot, method
+    api_url, api_client, snapshot, method
 ):
     coin = create_coin(snapshot)
     before_snapshots = list(Snapshot.objects.order_by("pk").values())
     before_prices = list(CoinPrice.objects.order_by("pk").values())
 
     response = getattr(api_client, method)(
-        "/api/v1/coins/",
+        api_url("coin-history-list"),
         {"id": coin.pk, "snapshot": snapshot.pk, "symbol": "ETH", "price": 0},
         format="json",
     )
@@ -239,17 +245,17 @@ def test_coin_history_has_no_detail_route(api_client, snapshot):
 
 
 @pytest.mark.parametrize("method", ["head", "options"])
-def test_coin_history_supports_head_and_options(api_client, method):
-    response = getattr(api_client, method)("/api/v1/coins/")
+def test_coin_history_supports_head_and_options(api_url, api_client, method):
+    response = getattr(api_client, method)(api_url("coin-history-list"))
 
     assert response.status_code == 200
     assert set(response["Allow"].split(", ")) == {"GET", "HEAD", "OPTIONS"}
 
 
-def test_coin_history_browsable_api_renders(api_client, snapshot):
+def test_coin_history_browsable_api_renders(api_url, api_client, snapshot):
     create_coin(snapshot)
 
-    response = api_client.get("/api/v1/coins/", HTTP_ACCEPT="text/html")
+    response = api_client.get(api_url("coin-history-list"), HTTP_ACCEPT="text/html")
 
     assert response.status_code == 200
     assert response["Content-Type"].startswith("text/html")
@@ -259,7 +265,7 @@ def test_coin_history_browsable_api_renders(api_client, snapshot):
 @pytest.mark.parametrize("coin_count", [1, 10, 20])
 @pytest.mark.parametrize("symbol", [None, "BTC"])
 def test_history_reads_snapshot_timestamps_without_n_plus_one(
-    api_client, snapshot, django_assert_num_queries, coin_count, symbol
+    api_url, api_client, snapshot, django_assert_num_queries, coin_count, symbol
 ):
     coins = []
     for index in range(coin_count):
@@ -270,7 +276,7 @@ def test_history_reads_snapshot_timestamps_without_n_plus_one(
 
     with django_assert_num_queries(1):
         response = api_client.get(
-            "/api/v1/coins/", {"symbol": symbol} if symbol else {}
+            api_url("coin-history-list"), {"symbol": symbol} if symbol else {}
         )
         assert response.status_code == 200
         data = response.json()

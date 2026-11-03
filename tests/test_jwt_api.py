@@ -33,8 +33,8 @@ def user(django_user_model, credentials):
 
 
 @pytest.fixture
-def token_pair(api_client, user, credentials):
-    response = api_client.post("/api/v1/token/", credentials, format="json")
+def token_pair(api_url, api_client, user, credentials):
+    response = api_client.post(api_url("token_obtain_pair"), credentials, format="json")
     assert response.status_code == 200
     return response.json()
 
@@ -44,10 +44,11 @@ def test_token_routes_use_standard_views():
     assert (
         reverse("token_refresh", kwargs={"version": "v1"}) == "/api/v1/token/refresh/"
     )
-    assert getattr(resolve("/api/v1/token/").func, "view_class") is TokenObtainPairView
-    assert (
-        getattr(resolve("/api/v1/token/refresh/").func, "view_class")
-        is TokenRefreshView
+    assert issubclass(
+        getattr(resolve("/api/v1/token/").func, "view_class"), TokenObtainPairView
+    )
+    assert issubclass(
+        getattr(resolve("/api/v1/token/refresh/").func, "view_class"), TokenRefreshView
     )
 
 
@@ -71,13 +72,13 @@ def test_valid_credentials_return_access_and_refresh(token_pair, user):
 
 @pytest.mark.parametrize("debug", [False, True])
 def test_refresh_returns_new_access_without_rotation(
-    settings, debug, api_client, token_pair, user, caplog
+    api_url, settings, debug, api_client, token_pair, user, caplog
 ):
     settings.DEBUG = debug
     original_access = AccessToken(token_pair["access"])
     for _ in range(2):
         response = api_client.post(
-            "/api/v1/token/refresh/", {"refresh": token_pair["refresh"]}, format="json"
+            api_url("token_refresh"), {"refresh": token_pair["refresh"]}, format="json"
         )
         assert response.status_code == 200
         assert set(response.json()) == {"access"}
@@ -90,7 +91,7 @@ def test_refresh_returns_new_access_without_rotation(
         assert isinstance(access_iat, int)
         assert access_exp - access_iat == 300
         api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.json()['access']}")
-        authenticated = api_client.get("/api/v1/snapshots/")
+        authenticated = api_client.get(api_url("snapshot-list"))
         assert authenticated.status_code == 200
         assert authenticated.renderer_context["request"].user == user
         api_client.credentials()
@@ -332,9 +333,7 @@ def test_forged_access_signature_is_rejected_without_side_effects(
 
     assert response.status_code == 401
     assert response.json() == {
-        "error": "Токен недействителен или срок его действия истек."
-        if route == "task_create"
-        else "Given token not valid for any token type",
+        "error": "Given token not valid for any token type",
         "code": "token_not_valid",
     }
     assert response["Content-Type"].startswith("application/json")

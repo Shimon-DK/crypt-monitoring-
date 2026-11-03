@@ -124,7 +124,9 @@ def submit(workers, index):
     return result
 
 
-def test_beat_and_api_workers_collect_once(parallel_workers, monkeypatch, assets):
+def test_beat_and_api_workers_collect_once(
+    api_url, parallel_workers, monkeypatch, assets
+):
     entered = Event()
     finish = Event()
     mutex = Lock()
@@ -159,7 +161,7 @@ def test_beat_and_api_workers_collect_once(parallel_workers, monkeypatch, assets
     parallel_workers.results.append(first)
     try:
         assert entered.wait(10), "Первый worker не начал сбор"
-        response = api.post("/api/v1/tasks/snapshots/", {}, format="json")
+        response = api.post(api_url("snapshot-task-create"), {}, format="json")
         assert response.status_code == 202
         task_id = response.json()["task_id"]
         second = parallel_workers.task.app.AsyncResult(task_id)
@@ -169,7 +171,7 @@ def test_beat_and_api_workers_collect_once(parallel_workers, monkeypatch, assets
             "reason": "collection_in_progress",
         }
         assert second.state == "SUCCESS"
-        response = api.get(f"/api/v1/tasks/{task_id}/")
+        response = api.get(api_url("task-status", task_id=task_id))
         assert response.status_code == 200
         assert response.json() == {
             "task_id": task_id,

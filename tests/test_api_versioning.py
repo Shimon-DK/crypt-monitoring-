@@ -31,6 +31,12 @@ def test_global_versioning_allows_only_v1():
     assert api_settings.VERSION_PARAM == "version"
 
 
+def test_shared_api_url_resolves_version_and_route_parameters(api_url):
+    assert api_url("coin-history-list") == "/api/v1/coins/"
+    assert api_url("snapshot-detail", pk=42) == "/api/v1/snapshots/42/"
+    assert api_url("task-status", task_id=TASK_ID) == f"/api/v1/tasks/{TASK_ID}/"
+
+
 @pytest.mark.parametrize("name,suffix,kwargs", ROUTES)
 def test_named_routes_reverse_and_resolve_with_v1(name, suffix, kwargs):
     url = reverse(name, kwargs={"version": "v1", **kwargs})

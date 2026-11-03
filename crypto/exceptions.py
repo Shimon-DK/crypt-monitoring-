@@ -41,6 +41,12 @@ def format_error(detail: object, path: str = "") -> str:
     return f"{path}: {detail}" if path else str(detail)
 
 
+def extract_error_detail(detail: object, default_code: str) -> tuple[object, object]:
+    if isinstance(detail, Mapping) and "detail" in detail:
+        return detail["detail"], detail.get("code", default_code)
+    return detail, default_code
+
+
 def error_response(detail: object, code: str, status_code: int) -> Response:
     set_rollback()
     return Response({"error": format_error(detail), "code": code}, status=status_code)
@@ -66,9 +72,8 @@ def api_exception_handler(exc: Exception, context: dict[str, Any]) -> Response |
         if isinstance(exc, APIException):
             codes = exc.get_codes()
             code = codes if isinstance(codes, str) else exc.default_code
-        if isinstance(detail, Mapping) and "detail" in detail:
-            code = str(detail.get("code", code))
-            detail = detail["detail"]
+        detail, raw_code = extract_error_detail(detail, code)
+        code = str(raw_code)
     # Изменяем тело существующего ответа, сохраняя заголовки DRF.
     response.data = {"error": format_error(detail), "code": code}
     return response

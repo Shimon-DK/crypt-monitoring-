@@ -62,11 +62,11 @@ def test_api_root_links_to_snapshot_coin_and_watchlist_lists(api_client):
 
 
 @pytest.mark.parametrize("route", ["root", "list", "detail"])
-def test_browsable_api_html_renders(api_client, snapshot, route):
+def test_browsable_api_html_renders(api_url, api_client, snapshot, route):
     paths = {
-        "root": "/api/v1/",
-        "list": "/api/v1/snapshots/",
-        "detail": f"/api/v1/snapshots/{snapshot.pk}/",
+        "root": api_url("api-root"),
+        "list": api_url("snapshot-list"),
+        "detail": api_url("snapshot-detail", pk=snapshot.pk),
     }
 
     response = api_client.get(paths[route], HTTP_ACCEPT="text/html")
@@ -77,8 +77,8 @@ def test_browsable_api_html_renders(api_client, snapshot, route):
     assert response.accepted_renderer.format == "api"
 
 
-def test_empty_snapshot_list_is_paginated(api_client):
-    response = api_client.get("/api/v1/snapshots/")
+def test_empty_snapshot_list_is_paginated(api_url, api_client):
+    response = api_client.get(api_url("snapshot-list"))
 
     assert response.status_code == 200
     assert response.json() == {
@@ -91,7 +91,7 @@ def test_empty_snapshot_list_is_paginated(api_client):
 
 @pytest.mark.parametrize("snapshot_count", [1, 10, 20])
 def test_nonempty_snapshot_list_uses_two_queries_without_loading_prices(
-    api_client, snapshot, django_assert_num_queries, snapshot_count
+    api_url, api_client, snapshot, django_assert_num_queries, snapshot_count
 ):
     snapshots = [snapshot] + [
         Snapshot.objects.create(
@@ -103,7 +103,7 @@ def test_nonempty_snapshot_list_uses_two_queries_without_loading_prices(
         create_coin(item)
 
     with django_assert_num_queries(2) as queries:
-        response = api_client.get("/api/v1/snapshots/")
+        response = api_client.get(api_url("snapshot-list"))
         assert response.status_code == 200
         body = response.json()
         assert body["count"] == snapshot_count
@@ -125,6 +125,7 @@ def test_nonempty_snapshot_list_uses_two_queries_without_loading_prices(
 
 
 def test_snapshot_pages_use_ten_items_and_deterministic_newest_first_order(
+    api_url,
     api_client,
 ):
     base_time = datetime(2026, 10, 6, 12, 0, tzinfo=UTC)
@@ -140,7 +141,7 @@ def test_snapshot_pages_use_ten_items_and_deterministic_newest_first_order(
         )
     ]
 
-    first_response = api_client.get("/api/v1/snapshots/")
+    first_response = api_client.get(api_url("snapshot-list"))
     assert first_response.status_code == 200
     first_page = first_response.json()
     assert set(first_page) == {"count", "next", "previous", "results"}
@@ -171,6 +172,7 @@ def test_snapshot_pages_use_ten_items_and_deterministic_newest_first_order(
 @pytest.mark.parametrize("ordering", ["total_market_cap", "-total_market_cap"])
 @pytest.mark.parametrize("filtered", [False, True])
 def test_capitalization_pages_count_filtered_snapshots_without_price_aggregation(
+    api_url,
     api_client,
     django_user_model,
     django_assert_num_queries,
@@ -212,7 +214,7 @@ def test_capitalization_pages_count_filtered_snapshots_without_price_aggregation
         reverse=ordering.startswith("-"),
     )
     api_client.force_authenticate(user=django_user_model.objects.create_user("reader"))
-    url = "/api/v1/snapshots/?ordering=" + ordering
+    url = api_url("snapshot-list") + "?ordering=" + ordering
     pages = []
     for offset in range(0, len(expected), 10):
         with django_assert_num_queries(2) as queries:
@@ -240,20 +242,22 @@ def test_capitalization_pages_count_filtered_snapshots_without_price_aggregation
         url = body["next"]
     assert len(pages) == (len(expected) + 9) // 10
     assert api_client.get(pages[-1]["previous"]).json() == pages[-2]
-    last = api_client.get("/api/v1/snapshots/", {"ordering": ordering, "page": "last"})
+    last = api_client.get(
+        api_url("snapshot-list"), {"ordering": ordering, "page": "last"}
+    )
     assert last.json()["results"] == pages[-1]["results"]
     invalid = api_client.get(
-        "/api/v1/snapshots/", {"ordering": ordering, "page": len(pages) + 1}
+        api_url("snapshot-list"), {"ordering": ordering, "page": len(pages) + 1}
     )
     assert invalid.status_code == 404
 
 
 @pytest.mark.parametrize("ordering", ["total_market_cap", "-total_market_cap"])
 def test_empty_capitalization_page_needs_only_snapshot_count(
-    api_client, django_assert_num_queries, ordering
+    api_url, api_client, django_assert_num_queries, ordering
 ):
     with django_assert_num_queries(1) as queries:
-        response = api_client.get("/api/v1/snapshots/", {"ordering": ordering})
+        response = api_client.get(api_url("snapshot-list"), {"ordering": ordering})
     assert response.status_code == 200
     assert response.json() == {
         "count": 0,
@@ -269,20 +273,20 @@ def test_empty_capitalization_page_needs_only_snapshot_count(
 
 
 @pytest.mark.parametrize("page", ["0", "-1", "invalid", "999"])
-def test_invalid_snapshot_page_returns_404(api_client, snapshot, page):
-    response = api_client.get("/api/v1/snapshots/", {"page": page})
+def test_invalid_snapshot_page_returns_404(api_url, api_client, snapshot, page):
+    response = api_client.get(api_url("snapshot-list"), {"page": page})
 
     assert response.status_code == 404
 
 
 def test_snapshot_detail_returns_only_its_prices_with_exact_fields(
-    api_client, snapshot
+    api_url, api_client, snapshot
 ):
     first = create_coin(snapshot)
     second = create_coin(snapshot, name="Ethereum", symbol="ETH", price=0.0)
     create_coin(Snapshot.objects.create(), price=999.0)
 
-    response = api_client.get(f"/api/v1/snapshots/{snapshot.pk}/")
+    response = api_client.get(api_url("snapshot-detail", pk=snapshot.pk))
 
     assert response.status_code == 200
     data = response.json()
@@ -312,8 +316,10 @@ def test_snapshot_detail_returns_only_its_prices_with_exact_fields(
     }
 
 
-def test_snapshot_detail_without_prices_returns_empty_list(api_client, snapshot):
-    response = api_client.get(f"/api/v1/snapshots/{snapshot.pk}/")
+def test_snapshot_detail_without_prices_returns_empty_list(
+    api_url, api_client, snapshot
+):
+    response = api_client.get(api_url("snapshot-detail", pk=snapshot.pk))
 
     assert response.status_code == 200
     assert response.json() == {
@@ -331,16 +337,16 @@ def test_unknown_snapshot_returns_404(api_client):
 
 @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
 def test_forbidden_methods_leave_snapshots_and_prices_unchanged(
-    role_client, snapshot, method
+    api_url, role_client, snapshot, method
 ):
     create_coin(snapshot)
     create_coin(Snapshot.objects.create(), symbol="ETH")
     snapshots_before = list(Snapshot.objects.order_by("id").values())
     prices_before = list(CoinPrice.objects.order_by("id").values())
     path = (
-        "/api/v1/snapshots/"
+        api_url("snapshot-list")
         if method == "post"
-        else f"/api/v1/snapshots/{snapshot.pk}/"
+        else api_url("snapshot-detail", pk=snapshot.pk)
     )
 
     response = getattr(role_client, method)(
@@ -354,8 +360,14 @@ def test_forbidden_methods_leave_snapshots_and_prices_unchanged(
 
 @pytest.mark.parametrize("method", ["get", "head", "options"])
 @pytest.mark.parametrize("detail", [False, True])
-def test_read_methods_are_allowed_for_every_role(role_client, snapshot, method, detail):
-    path = f"/api/v1/snapshots/{snapshot.pk}/" if detail else "/api/v1/snapshots/"
+def test_read_methods_are_allowed_for_every_role(
+    api_url, role_client, snapshot, method, detail
+):
+    path = (
+        api_url("snapshot-detail", pk=snapshot.pk)
+        if detail
+        else api_url("snapshot-list")
+    )
 
     response = getattr(role_client, method)(path)
 
@@ -365,7 +377,7 @@ def test_read_methods_are_allowed_for_every_role(role_client, snapshot, method, 
 
 @pytest.mark.parametrize("coin_count", [1, 10, 100])
 def test_nested_detail_uses_two_queries_regardless_of_price_count(
-    api_client, snapshot, django_assert_num_queries, coin_count
+    api_url, api_client, snapshot, django_assert_num_queries, coin_count
 ):
     CoinPrice.objects.bulk_create(
         [
@@ -383,7 +395,7 @@ def test_nested_detail_uses_two_queries_regardless_of_price_count(
     )
 
     with django_assert_num_queries(2):
-        response = api_client.get(f"/api/v1/snapshots/{snapshot.pk}/")
+        response = api_client.get(api_url("snapshot-detail", pk=snapshot.pk))
         assert response.status_code == 200
         prices = response.json()["prices"]
         assert len(prices) == coin_count

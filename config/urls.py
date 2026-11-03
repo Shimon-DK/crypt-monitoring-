@@ -1,16 +1,9 @@
 from django.conf import settings
 from django.contrib import admin
 from django.urls import URLPattern, URLResolver, include, path, re_path
-from drf_spectacular.utils import extend_schema
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
-from rest_framework_simplejwt.serializers import (
-    TokenObtainPairSerializer,
-    TokenRefreshSerializer,
-)
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
-from crypto import schema
-from crypto.serializers import UserTokenRefreshSerializer
+from crypto.views import APITokenObtainPairView, APITokenRefreshView
 
 api_urlpatterns: list[URLPattern | URLResolver] = [
     path("schema/", SpectacularAPIView.as_view(), name="schema"),
@@ -21,26 +14,12 @@ api_urlpatterns: list[URLPattern | URLResolver] = [
     ),
     path(
         "token/",
-        extend_schema(
-            responses={
-                200: TokenObtainPairSerializer,
-                400: schema.VALIDATION_ERROR,
-                **schema.PUBLIC_ERRORS,
-            }
-        )(TokenObtainPairView).as_view(),
+        APITokenObtainPairView.as_view(),
         name="token_obtain_pair",
     ),
     path(
         "token/refresh/",
-        extend_schema(
-            # Keep SimpleJWT's schema extension for the unchanged wire format.
-            request=TokenRefreshSerializer,
-            responses={
-                200: TokenRefreshSerializer,
-                400: schema.VALIDATION_ERROR,
-                **schema.PUBLIC_ERRORS,
-            },
-        )(TokenRefreshView).as_view(serializer_class=UserTokenRefreshSerializer),
+        APITokenRefreshView.as_view(),
         name="token_refresh",
     ),
     path("", include("crypto.urls")),

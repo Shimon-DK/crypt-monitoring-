@@ -38,6 +38,8 @@ class CoinHistoryCursorPagination(CursorPagination):
         self.cursor = self.decode_cursor(request)
         self.empty_page_position: str | None = None
         reverse = self.cursor.reverse if self.cursor else False
+        base_queryset = queryset
+        boundary: Q | None = None
         if self.cursor:
             if self.cursor.offset or self.cursor.position is None:
                 raise NotFound(self.invalid_cursor_message)
@@ -47,7 +49,6 @@ class CoinHistoryCursorPagination(CursorPagination):
             )
             lookup = "lt" if reverse else "gt"
             # Q задает только границу курсора, а фильтры монет применяет FilterSet.
-            base_queryset = queryset
             boundary = (
                 Q(**{f"snapshot__created_at__{lookup}": created_at})
                 | Q(
@@ -66,19 +67,8 @@ class CoinHistoryCursorPagination(CursorPagination):
         self.page = results[: self.page_size]
         more = len(results) > self.page_size
         if not self.page and self.cursor:
-            # Обратная страница включает уцелевшую границу пустого диапазона.
-            recovery_ordering = [
-                field if reverse else "-" + field for field in self.ordering
-            ]
-            recovery = list(
-                base_queryset.exclude(boundary).order_by(*recovery_ordering)[
-                    : self.page_size + 1
-                ]
-            )
-            self.has_next = reverse and bool(recovery)
-            self.has_previous = not reverse and bool(recovery)
-            if len(recovery) > self.page_size:
-                self.empty_page_position = self._position(cast(CoinPrice, recovery[-1]))
+            assert boundary is not None
+            self._recover_empty_page(base_queryset, boundary, reverse, self.page_size)
         elif reverse:
             self.page.reverse()
             self.has_next = True
@@ -88,6 +78,21 @@ class CoinHistoryCursorPagination(CursorPagination):
             self.has_previous = self.cursor is not None
         self.display_page_controls = bool(self.has_next or self.has_previous)
         return self.page
+
+    def _recover_empty_page(
+        self,
+        queryset: QuerySet[_Model, _Row],
+        boundary: Q,
+        reverse: bool,
+        page_size: int,
+    ) -> None:
+        # Обратная страница включает уцелевшую границу пустого диапазона.
+        ordering = [field if reverse else "-" + field for field in self.ordering]
+        recovery = list(queryset.exclude(boundary).order_by(*ordering)[: page_size + 1])
+        self.has_next = reverse and bool(recovery)
+        self.has_previous = not reverse and bool(recovery)
+        if len(recovery) > page_size:
+            self.empty_page_position = self._position(cast(CoinPrice, recovery[-1]))
 
     def _decode_position(self, position: str) -> tuple[datetime, int, int]:
         try:

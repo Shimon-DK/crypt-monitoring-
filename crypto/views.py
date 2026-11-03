@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import json
-from typing import ClassVar, cast
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, ClassVar, cast
 
 from celery.result import AsyncResult
 from django.contrib.auth.models import User
 from django.db.models import Model, QuerySet
-from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
 from kombu.exceptions import DecodeError, OperationalError
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -30,10 +30,16 @@ from rest_framework.permissions import (
 )
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.settings import api_settings
 from rest_framework.views import APIView
 from rest_framework.viewsets import GenericViewSet, ReadOnlyModelViewSet
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import InvalidToken
+from rest_framework_simplejwt.serializers import (
+    TokenObtainPairSerializer,
+    TokenRefreshSerializer,
+)
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from config import celery_app
 from provider_factory import create_exchange_provider
@@ -53,9 +59,36 @@ from .serializers import (
     SnapshotListSerializer,
     SnapshotTaskRequestSerializer,
     TaskIdentifierSerializer,
+    UserTokenRefreshSerializer,
     WatchlistItemSerializer,
 )
 from .tasks import collect_snapshot
+
+if TYPE_CHECKING:
+    from rest_framework.generics import BaseFilterProtocol
+
+
+@extend_schema(
+    responses={
+        200: TokenObtainPairSerializer,
+        400: schema.VALIDATION_ERROR,
+        **schema.PUBLIC_ERRORS,
+    }
+)
+class APITokenObtainPairView(TokenObtainPairView):
+    pass
+
+
+@extend_schema(
+    request=TokenRefreshSerializer,
+    responses={
+        200: TokenRefreshSerializer,
+        400: schema.VALIDATION_ERROR,
+        **schema.PUBLIC_ERRORS,
+    },
+)
+class APITokenRefreshView(TokenRefreshView):
+    serializer_class = UserTokenRefreshSerializer
 
 
 class MarketStatsView(GenericAPIView[Model]):
@@ -187,7 +220,14 @@ class SnapshotViewSet(ReadOnlyModelViewSet[Snapshot]):
 class CoinHistoryViewSet(ListModelMixin, GenericViewSet[CoinPrice]):
     http_method_names = ["get", "head", "options"]
     serializer_class = CoinHistorySerializer
-    filter_backends = [DjangoFilterBackend, SearchFilter]
+    # DRF разрешает пути из настроек в классы бэкендов при чтении api_settings.
+    filter_backends = [
+        *cast(
+            "Sequence[type[BaseFilterProtocol[CoinPrice]]]",
+            api_settings.DEFAULT_FILTER_BACKENDS,
+        ),
+        SearchFilter,
+    ]
     filterset_class = CoinPriceFilterSet
     search_fields = ("symbol", "name")
     pagination_class = CoinHistoryCursorPagination
@@ -211,6 +251,7 @@ class CoinHistoryViewSet(ListModelMixin, GenericViewSet[CoinPrice]):
     ),
 )
 class WatchlistViewSet(ListModelMixin, GenericViewSet[WatchlistItem]):
+    filter_backends = ()
     authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated]
     http_method_names = ["get", "post", "delete", "head", "options"]
@@ -326,11 +367,11 @@ class TaskAPIView(GenericAPIView[Model]):
         return super().handle_exception(exc)
 
     def _localize_authentication_error(self, exc: Exception) -> None:
-        if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
+        if isinstance(exc, (NotAuthenticated, AuthenticationFailed)) and not isinstance(
+            exc, InvalidToken
+        ):
             if isinstance(exc, NotAuthenticated):
                 message = "Для доступа требуется авторизация по JWT."
-            elif isinstance(exc, InvalidToken):
-                message = "Токен недействителен или срок его действия истек."
             else:
                 message = "Не удалось выполнить авторизацию по JWT."
             if isinstance(exc.detail, dict):

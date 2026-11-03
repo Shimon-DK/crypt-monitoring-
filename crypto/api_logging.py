@@ -61,29 +61,57 @@ class SafeAPIErrorFilter(logging.Filter):
             return True
         exc = record.exc_info[1] if record.exc_info else None
         if status_code == 400:
-            security_event = record.name == "django.security" or record.name.startswith(
-                "django.security."
+            return self._handle_bad_request(record, exc)
+        return self._handle_server_error(record, exc)
+
+    def _handle_bad_request(
+        self, record: logging.LogRecord, exc: BaseException | None
+    ) -> bool:
+        security_event = record.name == "django.security" or record.name.startswith(
+            "django.security."
+        )
+        if not security_event and not isinstance(
+            exc, (BadRequest, SuspiciousOperation, MultiPartParserError)
+        ):
+            return True
+        safe_record = logging.LogRecord(
+            record.name,
+            record.levelno,
+            __file__,
+            0,
+            _format_exception(
+                exc, f"API HTTP 400 event from {record.name} (values omitted)."
+            ),
+            (),
+            None,
+        )
+        # Scrub the original record too: additional handlers must not retain
+        # its message, request, exception or arbitrary extra fields.
+        record.__dict__.clear()
+        record.__dict__.update(safe_record.__dict__)
+        record.status_code = 400
+        record.request = None
+        logger.handle(record)
+        return False
+
+    def _handle_server_error(
+        self, record: logging.LogRecord, exc: BaseException | None
+    ) -> bool:
+        if record.name == "django.security" or record.name.startswith(
+            "django.security."
+        ):
+            message = (
+                _format_exception(exc, "Unexpected API exception (values omitted).")
+                if exc is not None
+                else "API response: internal_server_error."
             )
-            if not security_event and not isinstance(
-                exc, (BadRequest, SuspiciousOperation, MultiPartParserError)
-            ):
-                return True
             safe_record = logging.LogRecord(
-                record.name,
-                record.levelno,
-                __file__,
-                0,
-                _format_exception(
-                    exc, f"API HTTP 400 event from {record.name} (values omitted)."
-                ),
-                (),
-                None,
+                "crypto.api.errors", record.levelno, __file__, 0, message, (), None
             )
-            # Scrub the original record too: additional handlers must not retain
-            # its message, request, exception or arbitrary extra fields.
+            # Sibling handlers receive the same record after this filter returns.
             record.__dict__.clear()
             record.__dict__.update(safe_record.__dict__)
-            record.status_code = 400
+            record.status_code = 500
             record.request = None
             logger.handle(record)
             return False

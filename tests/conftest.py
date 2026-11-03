@@ -7,9 +7,18 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.management import call_command
 from django.test import override_settings
+from django.urls import reverse
 
 from collection import CryptoCollection
 from models import CryptoAsset
+
+
+@pytest.fixture
+def api_url():
+    def resolve_api_url(name, **kwargs):
+        return reverse(name, kwargs={"version": "v1", **kwargs})
+
+    return resolve_api_url
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -67,8 +67,10 @@ def market():
         ("unknown", []),
     ],
 )
-def test_search_is_case_insensitive_and_covers_symbol_and_name(market, search, indices):
-    response = APIClient().get("/api/v1/coins/", {"search": search})
+def test_search_is_case_insensitive_and_covers_symbol_and_name(
+    api_url, market, search, indices
+):
+    response = APIClient().get(api_url("coin-history-list"), {"search": search})
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()["results"]] == [
@@ -76,10 +78,10 @@ def test_search_is_case_insensitive_and_covers_symbol_and_name(market, search, i
     ]
 
 
-def test_search_intersects_filterset_and_preserves_symbol_whitespace(market):
+def test_search_intersects_filterset_and_preserves_symbol_whitespace(api_url, market):
     client = APIClient()
     matched = client.get(
-        "/api/v1/coins/",
+        api_url("coin-history-list"),
         {
             "search": "bitcoin",
             "symbol": "btc",
@@ -90,9 +92,9 @@ def test_search_intersects_filterset_and_preserves_symbol_whitespace(market):
     assert matched.status_code == 200
     assert [row["id"] for row in matched.json()["results"]] == [market[0].pk]
     assert client.get("/api/v1/coins/?symbol=%20BTC%20").json()["results"] == []
-    repeated = client.get("/api/v1/coins/?symbol=WBTC&symbol=BTC")
+    repeated = client.get(api_url("coin-history-list") + "?symbol=WBTC&symbol=BTC")
     assert [row["id"] for row in repeated.json()["results"]] == [market[0].pk]
-    invalid = client.get("/api/v1/coins/?search=bitcoin&min_price=NaN")
+    invalid = client.get(api_url("coin-history-list") + "?search=bitcoin&min_price=NaN")
     assert invalid.status_code == 400
     assert invalid.json() == {
         "error": "min_price: Введите конечное число.",
@@ -112,7 +114,9 @@ def test_search_intersects_filterset_and_preserves_symbol_whitespace(market):
         "total_market_cap;DROP",
     ],
 )
-def test_snapshot_ordering_uses_computed_capitalization_without_model_field(ordering):
+def test_snapshot_ordering_uses_computed_capitalization_without_model_field(
+    api_url, ordering
+):
     empty = Snapshot.objects.create(created_at=TIMESTAMP)
     zero = Snapshot.objects.create(created_at=TIMESTAMP)
     summed = Snapshot.objects.create(created_at=TIMESTAMP)
@@ -145,7 +149,7 @@ def test_snapshot_ordering_uses_computed_capitalization_without_model_field(orde
         )
 
     with CaptureQueriesContext(connection) as queries:
-        response = APIClient().get("/api/v1/snapshots/", {"ordering": ordering})
+        response = APIClient().get(api_url("snapshot-list"), {"ordering": ordering})
     assert response.status_code == 200
     assert response.json()["count"] == 4
     assert [row["id"] for row in response.json()["results"]] == [
@@ -166,6 +170,7 @@ def test_snapshot_ordering_uses_computed_capitalization_without_model_field(orde
 
 
 def test_cursor_crosses_more_than_a_thousand_equal_timestamps_in_both_directions(
+    api_url,
     django_user_model,
 ):
     first = Snapshot.objects.create(created_at=TIMESTAMP)
@@ -192,7 +197,7 @@ def test_cursor_crosses_more_than_a_thousand_equal_timestamps_in_both_directions
     )
     client.force_authenticate(user)
 
-    pages = collect_pages(client, "/api/v1/coins/")
+    pages = collect_pages(client, api_url("coin-history-list"))
     ids = [row["id"] for page in pages for row in page["results"]]
     assert ids == [item.pk for item in expected]
     assert len(set(ids)) == 1100 and len(pages) == 110
@@ -202,6 +207,7 @@ def test_cursor_crosses_more_than_a_thousand_equal_timestamps_in_both_directions
 
 
 def test_cursor_is_stable_when_rows_before_it_are_deleted_or_inserted(
+    api_url,
     django_user_model,
 ):
     first = Snapshot.objects.create(created_at=TIMESTAMP)
@@ -210,7 +216,7 @@ def test_cursor_is_stable_when_rows_before_it_are_deleted_or_inserted(
     later = [coin(second, symbol=f"B{i}") for i in range(20)]
     client = APIClient()
     client.force_authenticate(django_user_model.objects.create_user(username="reader"))
-    response = client.get("/api/v1/coins/")
+    response = client.get(api_url("coin-history-list"))
     assert response.status_code == 200
     page = response.json()
     assert len(page["results"]) == 10
@@ -238,14 +244,14 @@ def test_cursor_is_stable_when_rows_before_it_are_deleted_or_inserted(
         [TIMESTAMP.isoformat(), 1, None],
     ],
 )
-def test_invalid_composite_cursor_returns_404(position):
+def test_invalid_composite_cursor_returns_404(api_url, position):
     token = b64encode(urlencode({"p": json.dumps(position)}).encode()).decode()
-    response = APIClient().get("/api/v1/coins/", {"cursor": token})
+    response = APIClient().get(api_url("coin-history-list"), {"cursor": token})
     assert response.status_code == 404
 
 
-def test_coin_ordering_cannot_be_changed_by_request(market):
-    response = APIClient().get("/api/v1/coins/?ordering=-price")
+def test_coin_ordering_cannot_be_changed_by_request(api_url, market):
+    response = APIClient().get(api_url("coin-history-list") + "?ordering=-price")
     assert response.status_code == 200
     assert [row["id"] for row in response.json()["results"]] == [
         item.pk for item in market
@@ -253,11 +259,13 @@ def test_coin_ordering_cannot_be_changed_by_request(market):
 
 
 @pytest.mark.parametrize("ordering", ["created_at", "total_market_cap"])
-def test_snapshot_detail_keeps_prefetch_without_ordering_aggregation(market, ordering):
+def test_snapshot_detail_keeps_prefetch_without_ordering_aggregation(
+    api_url, market, ordering
+):
     snapshot_id = market[0].snapshot_id
     with CaptureQueriesContext(connection) as queries:
         response = APIClient().get(
-            f"/api/v1/snapshots/{snapshot_id}/", {"ordering": ordering}
+            api_url("snapshot-detail", pk=snapshot_id), {"ordering": ordering}
         )
     assert response.status_code == 200
     assert {row["id"] for row in response.json()["prices"]} == {
@@ -269,10 +277,13 @@ def test_snapshot_detail_keeps_prefetch_without_ordering_aggregation(market, ord
 
 
 def test_invalid_filter_returns_json_for_browsable_api_without_querying_database(
+    api_url,
     django_assert_num_queries,
 ):
     with django_assert_num_queries(0):
-        response = APIClient().get("/api/v1/coins/?format=api&min_price=NaN")
+        response = APIClient().get(
+            api_url("coin-history-list") + "?format=api&min_price=NaN"
+        )
     assert response.status_code == 400
     assert response["Content-Type"].startswith("application/json")
     assert response.data == {
@@ -324,9 +335,11 @@ def traversed_ids(pages, reverse=False):
 
 
 @pytest.mark.parametrize("placement", ["before", "same_time", "after"])
-def test_new_snapshot_between_pages_respects_cursor_boundary(cursor_history, placement):
+def test_new_snapshot_between_pages_respects_cursor_boundary(
+    api_url, cursor_history, placement
+):
     client, rows = cursor_history
-    first = read_page(client, "/api/v1/coins/")
+    first = read_page(client, api_url("coin-history-list"))
     anchor = rows[9]
     timestamp = {
         "before": TIMESTAMP - timedelta(minutes=1),
@@ -352,10 +365,10 @@ def test_new_snapshot_between_pages_respects_cursor_boundary(cursor_history, pla
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("delete_snapshot", [False, True])
 def test_cursor_does_not_require_anchor_row_or_snapshot(
-    cursor_history, reverse, delete_snapshot
+    api_url, cursor_history, reverse, delete_snapshot
 ):
     client, rows = cursor_history
-    pages = collect_pages(client, "/api/v1/coins/")
+    pages = collect_pages(client, api_url("coin-history-list"))
     direction = "previous" if reverse else "next"
     anchor = rows[10 if reverse else 19]
     if delete_snapshot:
@@ -384,10 +397,10 @@ def test_cursor_does_not_require_anchor_row_or_snapshot(
 @pytest.mark.parametrize("remaining_count", [7, 25])
 @pytest.mark.parametrize("delete_anchor", [False, True])
 def test_empty_page_after_deletion_returns_to_all_surviving_boundary_rows(
-    cursor_history, reverse, remaining_count, delete_anchor
+    api_url, cursor_history, reverse, remaining_count, delete_anchor
 ):
     client, rows = cursor_history
-    source = collect_pages(client, "/api/v1/coins/")[2]
+    source = collect_pages(client, api_url("coin-history-list"))[2]
     anchor_index = 20 if reverse else 29
     surviving = (
         rows[anchor_index : anchor_index + remaining_count]
@@ -403,7 +416,7 @@ def test_empty_page_after_deletion_returns_to_all_surviving_boundary_rows(
 
     with CaptureQueriesContext(connection) as queries:
         empty = read_page(client, source[direction])
-    assert len(queries) <= 2
+    assert len(queries) == 2
     assert empty["results"] == []
     assert empty[direction] is None
     recovered = read_page(client, empty[opposite])
@@ -425,10 +438,10 @@ def test_empty_page_after_deletion_returns_to_all_surviving_boundary_rows(
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_old_cursor_after_all_rows_are_deleted_has_no_dangling_links(
-    cursor_history, reverse
+    api_url, cursor_history, reverse
 ):
     client, _ = cursor_history
-    source = collect_pages(client, "/api/v1/coins/")[2]
+    source = collect_pages(client, api_url("coin-history-list"))[2]
     CoinPrice.objects.all().delete()
 
     empty = read_page(client, source["previous" if reverse else "next"])
@@ -437,10 +450,11 @@ def test_old_cursor_after_all_rows_are_deleted_has_no_dangling_links(
 
 
 def test_next_previous_after_partial_deletion_preserves_surviving_history(
+    api_url,
     cursor_history,
 ):
     client, rows = cursor_history
-    first = read_page(client, "/api/v1/coins/")
+    first = read_page(client, api_url("coin-history-list"))
     second = read_page(client, first["next"])
     removed = {rows[index].pk for index in [7, 8, 9, 10, 15, 18]}
     CoinPrice.objects.filter(pk__in=removed).delete()
@@ -466,10 +480,10 @@ def test_next_previous_after_partial_deletion_preserves_surviving_history(
     ],
 )
 def test_old_cursor_applies_changed_filters_to_same_position(
-    cursor_history, reverse, field, value
+    api_url, cursor_history, reverse, field, value
 ):
     client, rows = cursor_history
-    original = collect_pages(client, "/api/v1/coins/")[1]
+    original = collect_pages(client, api_url("coin-history-list"))[1]
     anchor = rows[10 if reverse else 19]
     direction = "previous" if reverse else "next"
     matches = {
@@ -504,9 +518,11 @@ def test_old_cursor_applies_changed_filters_to_same_position(
         )
 
 
-def test_old_cursor_does_not_bypass_validation_of_changed_filters(cursor_history):
+def test_old_cursor_does_not_bypass_validation_of_changed_filters(
+    api_url, cursor_history
+):
     client, _ = cursor_history
-    first = read_page(client, "/api/v1/coins/")
+    first = read_page(client, api_url("coin-history-list"))
 
     response = client.get(replace_query_param(first["next"], "min_price", "NaN"))
 
@@ -519,11 +535,13 @@ def test_old_cursor_does_not_bypass_validation_of_changed_filters(cursor_history
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_old_filtered_cursor_accepts_replaced_symbol_bounds_and_search(
-    cursor_history, reverse
+    api_url, cursor_history, reverse
 ):
     client, rows = cursor_history
     original = collect_pages(
-        client, "/api/v1/coins/?symbol=BTC&min_price=0&max_price=20&search=Bitcoin"
+        client,
+        api_url("coin-history-list")
+        + "?symbol=BTC&min_price=0&max_price=20&search=Bitcoin",
     )[1]
     anchor = rows[20 if reverse else 38]
     direction = "previous" if reverse else "next"

@@ -248,6 +248,7 @@ REST_FRAMEWORK = {
     "ALLOWED_VERSIONS": ("v1",),
     "VERSION_PARAM": "version",
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_FILTER_BACKENDS": ["django_filters.rest_framework.DjangoFilterBackend"],
     "DEFAULT_THROTTLE_CLASSES": [
         "rest_framework.throttling.AnonRateThrottle",
         "crypto.throttling.UserRateThrottle",

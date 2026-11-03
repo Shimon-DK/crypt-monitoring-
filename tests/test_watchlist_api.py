@@ -94,13 +94,13 @@ def test_session_and_basic_do_not_authenticate_watchlist(
 
 
 def test_bearer_post_normalizes_symbol_and_uses_service(
-    authenticated_client, user, provider, monkeypatch
+    api_url, authenticated_client, user, provider, monkeypatch
 ):
     add_item = Mock(wraps=services.add_watchlist_item)
     monkeypatch.setattr(services, "add_watchlist_item", add_item)
 
     response = authenticated_client.post(
-        "/api/v1/watchlist/", {"symbol": " btc "}, format="json"
+        api_url("watchlist-list"), {"symbol": " btc "}, format="json"
     )
 
     assert response.status_code == 201
@@ -133,15 +133,15 @@ def test_body_and_query_cannot_replace_owner(authenticated_client, user, other_u
 
 
 def test_duplicate_returns_409_without_another_provider_call(
-    authenticated_client, provider
+    api_url, authenticated_client, provider
 ):
     first = authenticated_client.post(
-        "/api/v1/watchlist/", {"symbol": "BTC"}, format="json"
+        api_url("watchlist-list"), {"symbol": "BTC"}, format="json"
     )
     assert first.status_code == 201
 
     response = authenticated_client.post(
-        "/api/v1/watchlist/", {"symbol": " bTc "}, format="json"
+        api_url("watchlist-list"), {"symbol": " bTc "}, format="json"
     )
 
     assert response.status_code == 409
@@ -153,11 +153,11 @@ def test_duplicate_returns_409_without_another_provider_call(
     provider.symbol_exists.assert_called_once_with("BTC")
 
 
-def test_unknown_symbol_returns_400(authenticated_client, provider):
+def test_unknown_symbol_returns_400(api_url, authenticated_client, provider):
     provider.symbol_exists.return_value = False
 
     response = authenticated_client.post(
-        "/api/v1/watchlist/", {"symbol": "unknown"}, format="json"
+        api_url("watchlist-list"), {"symbol": "unknown"}, format="json"
     )
 
     assert response.status_code == 400
@@ -172,9 +172,9 @@ def test_unknown_symbol_returns_400(authenticated_client, provider):
 @pytest.mark.parametrize(
     "symbol", [None, 1, 1.5, True, [], {}, "", "   ", "x" * 21, "ß" * 11]
 )
-def test_invalid_symbol_returns_400(authenticated_client, provider, symbol):
+def test_invalid_symbol_returns_400(api_url, authenticated_client, provider, symbol):
     response = authenticated_client.post(
-        "/api/v1/watchlist/", {"symbol": symbol}, format="json"
+        api_url("watchlist-list"), {"symbol": symbol}, format="json"
     )
 
     assert response.status_code == 400
@@ -190,9 +190,9 @@ def test_invalid_symbol_returns_400(authenticated_client, provider, symbol):
 
 @pytest.mark.parametrize("data", [{}, [], {"user": 1}])
 def test_missing_symbol_or_wrong_body_shape_returns_compact_error(
-    authenticated_client, provider, data
+    api_url, authenticated_client, provider, data
 ):
-    response = authenticated_client.post("/api/v1/watchlist/", data, format="json")
+    response = authenticated_client.post(api_url("watchlist-list"), data, format="json")
 
     assert response.status_code == 400
     assert set(response.json()) == {"error", "code"}
@@ -204,11 +204,11 @@ def test_missing_symbol_or_wrong_body_shape_returns_compact_error(
     provider.symbol_exists.assert_not_called()
 
 
-def test_provider_failure_returns_503(authenticated_client, provider):
+def test_provider_failure_returns_503(api_url, authenticated_client, provider):
     provider.symbol_exists.side_effect = ProviderUnavailableError("Ошибка API биржи")
 
     response = authenticated_client.post(
-        "/api/v1/watchlist/", {"symbol": "BTC"}, format="json"
+        api_url("watchlist-list"), {"symbol": "BTC"}, format="json"
     )
 
     assert response.status_code == 503
@@ -220,7 +220,7 @@ def test_provider_failure_returns_503(authenticated_client, provider):
 
 
 def test_creation_uses_configured_provider_factory(
-    authenticated_client, settings, monkeypatch, provider
+    api_url, authenticated_client, settings, monkeypatch, provider
 ):
     settings.EXCHANGE_PROVIDER = "coinmarketcap"
     settings.COINMARKETCAP_API_KEY = "test-key"
@@ -228,7 +228,7 @@ def test_creation_uses_configured_provider_factory(
     monkeypatch.setattr("provider_factory.create_provider", factory)
 
     response = authenticated_client.post(
-        "/api/v1/watchlist/", {"symbol": "BTC"}, format="json"
+        api_url("watchlist-list"), {"symbol": "BTC"}, format="json"
     )
 
     assert response.status_code == 201

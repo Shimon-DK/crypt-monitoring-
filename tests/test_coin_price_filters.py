@@ -5,6 +5,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from django.db import connection
 from django.http import QueryDict
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework.settings import api_settings
 from rest_framework.test import APIClient
 
 from crypto.filters import CoinPriceFilterSet
@@ -12,13 +14,16 @@ from crypto.models import CoinPrice, Snapshot
 
 pytestmark = pytest.mark.django_db
 
-URL = "/api/v1/coins/"
 TIMESTAMP = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 EMPTY_PAGE: dict[str, object] = {
     "next": None,
     "previous": None,
     "results": [],
 }
+
+
+def test_django_filter_backend_is_configured_globally():
+    assert DjangoFilterBackend in api_settings.DEFAULT_FILTER_BACKENDS
 
 
 @pytest.fixture(autouse=True)
@@ -87,9 +92,9 @@ def history(coin_factory):
     ],
 )
 def test_inclusive_price_ranges_preserve_history_order(
-    api_client, history, params, indices
+    api_url, api_client, history, params, indices
 ):
-    response = api_client.get(URL, params)
+    response = api_client.get(api_url("coin-history-list"), params)
 
     assert response.status_code == 200
     body = response.json()
@@ -103,9 +108,12 @@ def test_inclusive_price_ranges_preserve_history_order(
 
 
 @pytest.mark.parametrize("symbol", ["BTC", "btc", "bTc"])
-def test_symbol_and_price_filters_exclude_wrapped_coin(api_client, history, symbol):
+def test_symbol_and_price_filters_exclude_wrapped_coin(
+    api_url, api_client, history, symbol
+):
     response = api_client.get(
-        URL, {"symbol": symbol, "min_price": "100", "max_price": "1000"}
+        api_url("coin-history-list"),
+        {"symbol": symbol, "min_price": "100", "max_price": "1000"},
     )
 
     assert response.status_code == 200
@@ -120,9 +128,10 @@ def test_symbol_and_price_filters_exclude_wrapped_coin(api_client, history, symb
     }
 
 
-def test_filtered_response_keeps_exact_fields(api_client, history):
+def test_filtered_response_keeps_exact_fields(api_url, api_client, history):
     response = api_client.get(
-        URL, {"symbol": "BTC", "min_price": "100", "max_price": "100"}
+        api_url("coin-history-list"),
+        {"symbol": "BTC", "min_price": "100", "max_price": "100"},
     )
 
     assert response.status_code == 200
@@ -167,10 +176,10 @@ def test_filtered_response_keeps_exact_fields(api_client, history):
     ],
 )
 def test_invalid_bounds_return_russian_errors_without_sql(
-    api_client, bound, value, message, django_assert_num_queries
+    api_url, api_client, bound, value, message, django_assert_num_queries
 ):
     with django_assert_num_queries(0):
-        response = api_client.get(URL, {bound: value})
+        response = api_client.get(api_url("coin-history-list"), {bound: value})
 
     assert response.status_code == 400
     assert response.json() == {
@@ -188,10 +197,13 @@ def test_invalid_bounds_return_russian_errors_without_sql(
     ],
 )
 def test_reversed_range_is_invalid(
-    api_client, django_assert_num_queries, min_price, max_price
+    api_url, api_client, django_assert_num_queries, min_price, max_price
 ):
     with django_assert_num_queries(0):
-        response = api_client.get(URL, {"min_price": min_price, "max_price": max_price})
+        response = api_client.get(
+            api_url("coin-history-list"),
+            {"min_price": min_price, "max_price": max_price},
+        )
 
     assert response.status_code == 400
     assert response.json() == {
@@ -215,15 +227,24 @@ def test_reversed_range_is_invalid(
         (0.1, "max_price", "0.1", False),
         (0.3, "min_price", "0.3", False),
         (0.3, "max_price", "0.3", True),
+        (1.0, "max_price", "1e100", True),
+        (1.0, "min_price", "1e100", False),
     ],
 )
 def test_bounds_compare_exactly_with_stored_float(
-    api_client, coin_factory, django_assert_num_queries, price, bound, value, included
+    api_url,
+    api_client,
+    coin_factory,
+    django_assert_num_queries,
+    price,
+    bound,
+    value,
+    included,
 ):
     coin = coin_factory(Snapshot.objects.create(), price=price)
 
     with django_assert_num_queries(1):
-        response = api_client.get(URL, {bound: value})
+        response = api_client.get(api_url("coin-history-list"), {bound: value})
 
     assert response.status_code == 200
     body = response.json()
@@ -236,11 +257,13 @@ def test_bounds_compare_exactly_with_stored_float(
     [(0.0, "-0", True), (0.5, "0.5", True), (0.1, "0.1", False)],
 )
 def test_equal_fractional_bounds_are_valid(
-    api_client, coin_factory, price, value, included
+    api_url, api_client, coin_factory, price, value, included
 ):
     coin = coin_factory(Snapshot.objects.create(), price=price)
 
-    response = api_client.get(URL, {"min_price": value, "max_price": value})
+    response = api_client.get(
+        api_url("coin-history-list"), {"min_price": value, "max_price": value}
+    )
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()["results"]] == (
@@ -260,10 +283,10 @@ def test_equal_fractional_bounds_are_valid(
     ],
 )
 def test_repeated_price_parameters_are_invalid(
-    api_client, params, django_assert_num_queries
+    api_url, api_client, params, django_assert_num_queries
 ):
     with django_assert_num_queries(0):
-        response = api_client.get(URL, params)
+        response = api_client.get(api_url("coin-history-list"), params)
 
     assert response.status_code == 400
     assert response.json() == {
@@ -275,7 +298,23 @@ def test_repeated_price_parameters_are_invalid(
     }
 
 
-def test_filtered_pagination_keeps_all_parameters(api_client, coin_factory):
+def test_repeated_bound_takes_priority_over_invalid_values(
+    api_url, api_client, django_assert_num_queries
+):
+    with django_assert_num_queries(0):
+        response = api_client.get(
+            api_url("coin-history-list"),
+            {"min_price": ["invalid", "-1"], "max_price": "invalid"},
+        )
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "error": "min_price: Параметр должен быть передан только один раз.",
+        "code": "validation_error",
+    }
+
+
+def test_filtered_pagination_keeps_all_parameters(api_url, api_client, coin_factory):
     coins = []
     for index in range(25):
         snapshot = Snapshot.objects.create(
@@ -287,7 +326,7 @@ def test_filtered_pagination_keeps_all_parameters(api_client, coin_factory):
         coin_factory(snapshot, price=250.0, symbol="HIGH")
     params = {"symbol": "bTc", "min_price": "100", "max_price": "200"}
 
-    first = api_client.get(URL, params)
+    first = api_client.get(api_url("coin-history-list"), params)
 
     assert first.status_code == 200
     first_body = first.json()
@@ -325,7 +364,9 @@ def test_filtered_pagination_keeps_all_parameters(api_client, coin_factory):
     ]
 
 
-def test_filterset_applies_validated_bounds_once(api_client, history, monkeypatch):
+def test_filterset_applies_validated_bounds_once(
+    api_url, api_client, history, monkeypatch
+):
     original = CoinPriceFilterSet.filter_queryset
     calls = []
 
@@ -336,7 +377,8 @@ def test_filterset_applies_validated_bounds_once(api_client, history, monkeypatc
     monkeypatch.setattr(CoinPriceFilterSet, "filter_queryset", filter_queryset)
 
     response = api_client.get(
-        URL, {"symbol": "BTC", "min_price": "0", "max_price": "100"}
+        api_url("coin-history-list"),
+        {"symbol": "BTC", "min_price": "0", "max_price": "100"},
     )
 
     assert response.status_code == 200
@@ -400,6 +442,7 @@ def test_filterset_retains_validation_errors_on_repeated_checks(
 @pytest.mark.parametrize("symbol", [None, "bTc"])
 @pytest.mark.parametrize("response_format", ["json", "api"])
 def test_filtered_history_query_budget(
+    api_url,
     api_client,
     coin_factory,
     coin_count,
@@ -421,7 +464,7 @@ def test_filtered_history_query_budget(
 
     # Курсор получает страницу и маркер продолжения одним SELECT без COUNT.
     with django_assert_num_queries(1) as queries:
-        response = api_client.get(URL, params)
+        response = api_client.get(api_url("coin-history-list"), params)
         assert response.status_code == 200
         assert response.is_rendered
         assert response.content
@@ -441,7 +484,7 @@ def test_filtered_history_query_budget(
 
 
 def test_filtered_full_history_query_budget(
-    api_client, coin_factory, django_assert_num_queries, django_user_model
+    api_url, api_client, coin_factory, django_assert_num_queries, django_user_model
 ):
     api_client.force_authenticate(
         django_user_model.objects.create_user(username="reader")
@@ -452,7 +495,7 @@ def test_filtered_full_history_query_budget(
             created_at=TIMESTAMP + timedelta(minutes=index)
         )
         coins.append(coin_factory(snapshot))
-    url = URL + "?symbol=BTC&min_price=100&max_price=200"
+    url = api_url("coin-history-list") + "?symbol=BTC&min_price=100&max_price=200"
     returned: list[int] = []
 
     with django_assert_num_queries(10):

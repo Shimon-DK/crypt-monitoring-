@@ -56,25 +56,25 @@ def coin_factory():
     return create_coin
 
 
-def test_top_movers_without_snapshots(api_client):
-    response = api_client.get(URL)
+def test_top_movers_without_snapshots(api_url, api_client):
+    response = api_client.get(api_url("top-movers"))
 
     assert response.status_code == 200
     assert response.json() == []
 
 
-def test_empty_latest_snapshot_does_not_fall_back(api_client, coin_factory):
+def test_empty_latest_snapshot_does_not_fall_back(api_url, api_client, coin_factory):
     older = Snapshot.objects.create(created_at=TIMESTAMP - timedelta(days=1))
     coin_factory(older, change_24h=999.0)
     Snapshot.objects.create(created_at=TIMESTAMP)
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("top-movers"))
 
     assert response.status_code == 200
     assert response.json() == []
 
 
-def test_top_movers_signed_order_and_exact_fields(api_client, coin_factory):
+def test_top_movers_signed_order_and_exact_fields(api_url, api_client, coin_factory):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     changes = [-30.0, 0.0, 5.0, -1.0, 12.0]
     coins = [
@@ -82,7 +82,7 @@ def test_top_movers_signed_order_and_exact_fields(api_client, coin_factory):
         for index, change in enumerate(changes)
     ]
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("top-movers"))
 
     assert response.status_code == 200
     assert response.json() == [
@@ -99,20 +99,20 @@ def test_top_movers_signed_order_and_exact_fields(api_client, coin_factory):
     ]
 
 
-def test_top_movers_ties_at_limit_use_id_not_symbol(api_client, coin_factory):
+def test_top_movers_ties_at_limit_use_id_not_symbol(api_url, api_client, coin_factory):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     coins = [
         coin_factory(snapshot, symbol=f"COIN{15 - index:02}", change_24h=0.0)
         for index in range(15)
     ]
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("top-movers"))
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [coin.pk for coin in coins[:10]]
 
 
-def test_top_movers_uses_timestamp_before_id(api_client, coin_factory):
+def test_top_movers_uses_timestamp_before_id(api_url, api_client, coin_factory):
     latest = Snapshot.objects.create(created_at=TIMESTAMP)
     latest_coin = coin_factory(latest, change_24h=-10.0)
     older_with_larger_id = Snapshot.objects.create(
@@ -120,30 +120,32 @@ def test_top_movers_uses_timestamp_before_id(api_client, coin_factory):
     )
     coin_factory(older_with_larger_id, change_24h=999.0)
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("top-movers"))
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [latest_coin.pk]
 
 
-def test_top_movers_breaks_snapshot_timestamp_ties_by_id(api_client, coin_factory):
+def test_top_movers_breaks_snapshot_timestamp_ties_by_id(
+    api_url, api_client, coin_factory
+):
     older = Snapshot.objects.create(created_at=TIMESTAMP)
     coin_factory(older, change_24h=999.0)
     latest = Snapshot.objects.create(created_at=TIMESTAMP)
     latest_coin = coin_factory(latest, change_24h=-10.0)
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("top-movers"))
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [latest_coin.pk]
 
 
 @pytest.mark.parametrize("method", ["head", "options"])
-def test_top_movers_head_and_options(api_client, coin_factory, method):
+def test_top_movers_head_and_options(api_url, api_client, coin_factory, method):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     coin_factory(snapshot)
 
-    response = getattr(api_client, method)(URL)
+    response = getattr(api_client, method)(api_url("top-movers"))
 
     assert response.status_code == 200
     assert set(response["Allow"].split(", ")) == {"GET", "HEAD", "OPTIONS"}
@@ -154,25 +156,29 @@ def test_top_movers_head_and_options(api_client, coin_factory, method):
 
 
 @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
-def test_top_movers_rejects_writes(api_client, coin_factory, method):
+def test_top_movers_rejects_writes(api_url, api_client, coin_factory, method):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     coin_factory(snapshot)
     before = list(CoinPrice.objects.values())
 
-    response = getattr(api_client, method)(URL, {"change_24h": 999.0}, format="json")
+    response = getattr(api_client, method)(
+        api_url("top-movers"), {"change_24h": 999.0}, format="json"
+    )
 
     assert response.status_code == 405
     assert list(CoinPrice.objects.values()) == before
     assert list(Snapshot.objects.values_list("id", flat=True)) == [snapshot.pk]
 
 
-def test_top_movers_view_delegates_to_service(api_client, coin_factory, monkeypatch):
+def test_top_movers_view_delegates_to_service(
+    api_url, api_client, coin_factory, monkeypatch
+):
     snapshot = Snapshot.objects.create(created_at=TIMESTAMP)
     coin = coin_factory(snapshot)
     get_coins = Mock(return_value=[coin])
     monkeypatch.setattr(services, "list_top_movers", get_coins)
 
-    response = api_client.get(URL)
+    response = api_client.get(api_url("top-movers"))
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [coin.pk]
@@ -197,7 +203,12 @@ def test_loaded_top_movers_serialize_without_queries(
 @pytest.mark.parametrize("coin_count", [None, 0, 1, 5, 10, 15, 100])
 @pytest.mark.parametrize("response_format", ["json", "api"])
 def test_top_movers_query_budget(
-    api_client, coin_factory, coin_count, response_format, django_assert_num_queries
+    api_url,
+    api_client,
+    coin_factory,
+    coin_count,
+    response_format,
+    django_assert_num_queries,
 ):
     coins = []
     if coin_count is not None:
@@ -210,7 +221,7 @@ def test_top_movers_query_budget(
     # Для JSON и HTML измерены: один SQL для последнего Snapshot и один SELECT с LIMIT.
     expected_queries = 1 if coin_count is None else 2
     with django_assert_num_queries(expected_queries) as queries:
-        response = api_client.get(URL, {"format": response_format})
+        response = api_client.get(api_url("top-movers"), {"format": response_format})
         assert response.status_code == 200
         assert response.is_rendered
         assert response.content

@@ -277,6 +277,8 @@ class TemporaryServices:
             "DJANGO_SETTINGS_MODULE": "config.settings",
             "DJANGO_SECRET_KEY": secrets.token_urlsafe(32),
             "DJANGO_DEBUG": "False",
+            "DJANGO_ALLOWED_HOSTS": "localhost,127.0.0.1",
+            "DJANGO_NUM_PROXIES": "0",
             "EXCHANGE_PROVIDER": "coingecko",
             "POSTGRES_DB": self.database,
             "POSTGRES_USER": "postgres",

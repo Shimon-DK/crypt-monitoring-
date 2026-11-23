@@ -1,0 +1,141 @@
+name: crypt-monitoring
+
+x-application: &application
+  build: .
+  image: crypt-monitoring:local
+  user: app
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=64m
+  restart: unless-stopped
+  environment:
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Задайте DJANGO_SECRET_KEY в .env.docker}
+    DJANGO_DEBUG: "False"
+    DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
+    DJANGO_NUM_PROXIES: "1"
+    EXCHANGE_PROVIDER: ${EXCHANGE_PROVIDER:-coingecko}
+    COINMARKETCAP_API_KEY: ${COINMARKETCAP_API_KEY:?Beat требует COINMARKETCAP_API_KEY}
+    COINGECKO_API_KEY: ${COINGECKO_API_KEY:-}
+    POSTGRES_DB: ${POSTGRES_DB:-crypt_monitoring}
+    POSTGRES_USER: ${POSTGRES_USER:-crypt_monitoring}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Задайте POSTGRES_PASSWORD в .env.docker}
+    POSTGRES_HOST: db
+    POSTGRES_PORT: "5432"
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CELERY_RESULT_BACKEND: redis://redis:6379/1
+    CELERY_SNAPSHOT_LOCK_URL: redis://redis:6379/2
+    DJANGO_THROTTLE_CACHE_URL: redis://redis:6379/3
+
+x-runtime-dependencies: &runtime-dependencies
+  db:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+  migrate:
+    condition: service_completed_successfully
+
+x-application-health: &application-health
+  interval: 30s
+  timeout: 20s
+  retries: 3
+  start_period: 30s
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-crypt_monitoring}
+      POSTGRES_USER: ${POSTGRES_USER:-crypt_monitoring}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Задайте POSTGRES_PASSWORD в .env.docker}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    <<: *application
+    restart: "no"
+    command: [python, -B, manage.py, migrate, --noinput]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    <<: *application
+    depends_on: *runtime-dependencies
+    healthcheck:
+      <<: *application-health
+      test: [CMD, python, -B, manage.py, check_runtime_health, web]
+
+  worker:
+    <<: *application
+    command: [celery, -A, config, worker, --loglevel=INFO, --hostname=worker@%h]
+    stop_grace_period: 60s
+    depends_on: *runtime-dependencies
+    healthcheck:
+      <<: *application-health
+      test: [CMD, python, -B, manage.py, check_runtime_health, worker]
+
+  beat:
+    <<: *application
+    # Именованный контейнер запрещает масштабирование scheduler через --scale.
+    container_name: ${COMPOSE_PROJECT_NAME:-crypt-monitoring}-beat
+    command: [celery, -A, config, beat, --loglevel=INFO, --schedule=/var/lib/celery/celerybeat-schedule, --pidfile=/tmp/celerybeat.pid]
+    volumes:
+      - celerybeat_data:/var/lib/celery
+    depends_on:
+      <<: *runtime-dependencies
+      worker:
+        condition: service_healthy
+    healthcheck:
+      <<: *application-health
+      test: [CMD, python, -B, manage.py, check_runtime_health, beat]
+
+  nginx:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:80:80"
+    volumes:
+      - type: bind
+        source: ./docker/nginx/default.conf
+        target: /etc/nginx/conf.d/default.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      # API читает PostgreSQL и Redis; собственный ответ Nginx этого не проверяет.
+      # Два запроса в минуту укладываются в анонимный лимит 5/min.
+      test: [CMD, wget, -q, -O, /dev/null, -T, "5", 'http://127.0.0.1/api/v1/snapshots/']
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  postgres_data:
+  redis_data:
+  celerybeat_data:

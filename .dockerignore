@@ -16,3 +16,10 @@
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+venv/
+env/
+pytest-temp/
+**/*.log
+**/*.tmp
+**/*.bak
+**/*~

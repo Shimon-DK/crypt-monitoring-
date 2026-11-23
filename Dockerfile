@@ -7,6 +7,8 @@ RUN pip wheel --no-cache-dir --wheel-dir=/wheels -r requirements.txt
 
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+# Control socket не нужен HTTP-серверу и требует записи в read-only HOME.
+ENV GUNICORN_CMD_ARGS=--no-control-socket
 RUN apt-get update && apt-get install -y --no-install-recommends libpq5 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 app
@@ -20,6 +22,8 @@ COPY *.py ./
 COPY config/ ./config/
 COPY crypto/ ./crypto/
 RUN mkdir staticfiles && chown app:app staticfiles
+# Каталог расписания копируется в новый named volume с правами пользователя app.
+RUN install -d -o app -g app -m 0750 /var/lib/celery
 USER app
 # Build-only placeholders satisfy settings validation; no runtime credentials needed.
 # No database, Redis or external API can be reached during static collection.

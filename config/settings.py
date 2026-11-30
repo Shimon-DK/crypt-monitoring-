@@ -56,19 +56,17 @@ def allowed_hosts_from_env():
                 "DJANGO_ALLOWED_HOSTS должен содержать имена хостов без схемы, "
                 "порта и пути, разделённые запятыми; пустые значения и * запрещены."
             )
-    return hosts
+    return [host.removesuffix(".") for host in hosts]
 
 
 ALLOWED_HOSTS = allowed_hosts_from_env()
-try:
-    _num_proxies = os.environ.get("DJANGO_NUM_PROXIES", "0").strip()
-    if re.fullmatch(r"[0-9]+", _num_proxies) is None:
-        raise ValueError
-    NUM_PROXIES = int(_num_proxies)
-except ValueError:
+_num_proxies = os.environ.get("DJANGO_NUM_PROXIES", "0").strip()
+_max_digits = sys.get_int_max_str_digits()
+if re.fullmatch(r"[0-9]+", _num_proxies) is None or 0 < _max_digits < len(_num_proxies):
     raise ImproperlyConfigured(
         "DJANGO_NUM_PROXIES должен быть целым неотрицательным числом."
-    ) from None
+    )
+NUM_PROXIES = int(_num_proxies)
 
 try:
     EXCHANGE_PROVIDER = normalize_provider_name(required_env("EXCHANGE_PROVIDER"))

@@ -2,7 +2,7 @@
 target-version = "py312"
 line-length = 88
 unsafe-fixes = false
-extend-exclude = [".agents", ".codex"]
+extend-exclude = [".agents", ".codex", "pytest-temp"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]

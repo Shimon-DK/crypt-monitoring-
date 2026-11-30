@@ -95,10 +95,10 @@ snapshot lock и throttling используют соответственно Re
 `docker compose config`, `docker inspect` или окружение с рабочими секретами;
 для проверки конфигурации используйте `config --quiet`.
 
-При GNU Make доступны `make build` и `make up`. Makefile использует обычные
-команды Docker Compose, без Bash и Unix-утилит. На Windows GNU Make нужно
-установить отдельно; он не является обязательным. Эквивалентный запуск в
-PowerShell ниже проверяет код завершения каждого шага:
+Обычный запуск — `make up`: образ собирается перед запуском сервисов.
+Для отдельной сборки доступен `make build`. Makefile использует обычные команды
+Docker Compose, без Bash и Unix-утилит. На Windows GNU Make нужно установить
+отдельно; он не является обязательным. PowerShell-эквивалент запуска:
 
 ```powershell
 function Invoke-Compose {
@@ -106,28 +106,25 @@ function Invoke-Compose {
     if ($LASTEXITCODE -ne 0) { throw 'Команда Docker Compose завершилась ошибкой' }
 }
 
-Invoke-Compose config --quiet
-Invoke-Compose build
-Invoke-Compose stop nginx beat worker web
-Invoke-Compose up -d --wait db redis
-Invoke-Compose up --no-deps --force-recreate --exit-code-from migrate migrate
-Invoke-Compose up -d --wait --no-deps web worker
-Invoke-Compose up -d --wait --no-deps beat nginx
+Invoke-Compose up -d --wait --build
 ```
 
-Это порядок `make up`: сначала останавливаются потребители БД, затем
-проверяются PostgreSQL и Redis, пересоздаётся одноразовый migrate и только
-после его успешного завершения запускаются web/worker, затем beat/nginx.
-При обновлении сначала выполните `make build`, затем `make up`. Миграции
-повторяются явно для нового образа; старый успешный migrate-контейнер
-не используется как доказательство актуальности схемы. При ошибке запуска
-исправьте причину и повторите `make up`; автоматического rollback нет.
-
-Сам `compose.yaml` также описывает зависимости: db/redis должны быть healthy,
+Compose использует зависимости из `compose.yaml`: db/redis должны быть healthy,
 migrate должен завершиться с кодом 0, beat ждёт worker, nginx ждёт web.
-Не запускайте параллельно два обновления одного Compose-проекта. Команда
-`make migrate` выполняет первые три шага `make up` и оставляет потребителей
-остановленными; после проверки результата запускайте `make up`.
+Завершившийся migrate снова запускается при следующем полном `make up`;
+пересоздание контейнера для этого не обязательно. После изменения образа Compose
+пересоздаёт соответствующие контейнеры с сохранением подключённых volumes.
+
+При обычном повторном `up` уже работающие сервисы могут продолжать работу
+во время миграций. Ошибка migrate блокирует новый запуск зависимых сервисов,
+но не гарантирует остановку уже работающих потребителей. `make up` не является
+гарантией безопасной production-миграции. Автоматического rollback БД нет.
+
+Для явного обслуживания БД используйте отдельную команду `make migrate`.
+Она останавливает nginx/beat/worker/web, проверяет готовность db/redis и
+пересоздаёт только migrate, оставляя потребителей остановленными. После
+проверки результата `make up` восстановит сервисы и снова запустит migrate.
+Не запускайте параллельно два обновления одного Compose-проекта.
 Миграции не выполняются при сборке образа или в worker. Перед миграциями
 важной существующей БД сделайте backup; весь набор migrations не является
 одной общей транзакцией.
@@ -135,19 +132,22 @@ migrate должен завершиться с кодом 0, beat ждёт worke
 | Действие | Make | PowerShell после определения Invoke-Compose |
 |---|---|---|
 | Сборка | `make build` | `Invoke-Compose build` |
+| Запуск со сборкой | `make up` | `Invoke-Compose up -d --wait --build` |
 | Состояние | `make ps` | `Invoke-Compose ps -a` |
 | Логи | `make logs` | `Invoke-Compose logs --follow --tail=100` |
 | Остановка с сохранением данных | `make down` | `Invoke-Compose down` |
 | Полные изолированные тесты | `make test` | `.venv\Scripts\python.exe -B tools/run_isolated_tests.py tests -q --tb=short` |
 | Ruff | `make lint` | `.venv\Scripts\python.exe -B tools/run_quality.py ruff check .` |
-| Проверка форматирования | `make format` | `.venv\Scripts\python.exe -B tools/run_quality.py ruff format --check .` |
-| Все проверки качества | `make quality` | Ruff и форматирование выше, затем `.venv\Scripts\python.exe -B tools/run_quality.py mypy .` |
+| Форматирование | `make format` | `.venv\Scripts\python.exe -B tools/run_quality.py ruff format .` |
+| Проверка форматирования | `make format-check` | `.venv\Scripts\python.exe -B tools/run_quality.py ruff format --check .` |
+| Все проверки качества | `make quality` | Ruff и проверка форматирования выше, затем `.venv\Scripts\python.exe -B tools/run_quality.py mypy .` |
 
 Тесты и quality используют проектную `.venv` и `requirements-dev.txt`.
 На Linux Makefile выбирает `.venv/bin/python`, на Windows —
-`.venv/Scripts/python.exe`; активация окружения не нужна. `format` проверяет
-формат без изменения файлов. Для одних только тестов/quality `.env.docker`
-не требуется. Образы PostgreSQL/Redis для тестов подготовьте по инструкции ниже.
+`.venv/Scripts/python.exe`; активация окружения не нужна. `format` изменяет
+файлы, а `format-check` и `quality` проверяют формат без записи. Каталог
+`pytest-temp` исключён из области Ruff. Для одних только тестов/quality
+`.env.docker` не требуется. Образы PostgreSQL/Redis для тестов подготовьте ниже.
 
 ### Данные, права и прокси
 

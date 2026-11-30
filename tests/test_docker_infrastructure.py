@@ -5,12 +5,15 @@ import os
 import runpy
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
 import pytest
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import DisallowedHost, ImproperlyConfigured
 from django.core.management.base import CommandError
+from django.http import HttpRequest
+from django.test import override_settings
 
 from crypto.management.commands import check_runtime_health as health
 
@@ -63,6 +66,57 @@ def test_explicit_hosts_and_proxy_count(infrastructure_environment, monkeypatch)
 
 
 @pytest.mark.parametrize(
+    "value, expected, request_host",
+    [
+        ("example.com", "example.com", "example.com"),
+        ("example.com.", "example.com", "example.com."),
+        (".example.com", ".example.com", "example.com"),
+        (".example.com", ".example.com", "api.example.com"),
+        (".example.com.", ".example.com", "example.com."),
+        (".example.com.", ".example.com", "api.example.com."),
+        ("localhost.", "localhost", "localhost.:8000"),
+        ("[::1]", "[::1]", "[::1]:8000"),
+    ],
+)
+def test_hosts_normalize_and_match_django(
+    infrastructure_environment, monkeypatch, value, expected, request_host
+):
+    monkeypatch.setenv("DJANGO_ALLOWED_HOSTS", value)
+    hosts = configured_settings()["ALLOWED_HOSTS"]
+    request = HttpRequest()
+    request.META["HTTP_HOST"] = request_host
+    with override_settings(
+        ALLOWED_HOSTS=hosts, DEBUG=False, USE_X_FORWARDED_HOST=False
+    ):
+        assert request.get_host() == request_host
+    assert hosts == [expected]
+
+
+@pytest.mark.parametrize(
+    "value, request_host",
+    [
+        ("example.com.", "other.example.com"),
+        (".example.com.", "notexample.com"),
+        (".example.com.", "example.com.evil.test"),
+        ("localhost.", "evil.test"),
+        ("[::1]", "[::2]"),
+    ],
+)
+def test_hosts_reject_unlisted_django_request(
+    infrastructure_environment, monkeypatch, value, request_host
+):
+    monkeypatch.setenv("DJANGO_ALLOWED_HOSTS", value)
+    hosts = configured_settings()["ALLOWED_HOSTS"]
+    request = HttpRequest()
+    request.META["HTTP_HOST"] = request_host
+    with (
+        override_settings(ALLOWED_HOSTS=hosts, DEBUG=False, USE_X_FORWARDED_HOST=False),
+        pytest.raises(DisallowedHost),
+    ):
+        request.get_host()
+
+
+@pytest.mark.parametrize(
     "value",
     [
         "",
@@ -78,6 +132,11 @@ def test_explicit_hosts_and_proxy_count(infrastructure_environment, monkeypatch)
         "[invalid]",
         "[fe80::1%eth0]",
         "a" * 64 + ".local",
+        "example.com..",
+        ".example.com..",
+        ".",
+        "..",
+        "[::1].",
     ],
 )
 def test_invalid_hosts_fail_without_echoing_input(
@@ -88,11 +147,66 @@ def test_invalid_hosts_fail_without_echoing_input(
         configured_settings()
 
 
-@pytest.mark.parametrize("value", ["", " ", "-1", "+1", "1.5", "true", "one"])
+@pytest.mark.parametrize(
+    "value", ["", " ", "-1", "+1", "1.5", "true", "one", "١", "1_0", "1\n2"]
+)
 def test_invalid_proxy_counts_fail(infrastructure_environment, monkeypatch, value):
     monkeypatch.setenv("DJANGO_NUM_PROXIES", value)
-    with pytest.raises(ImproperlyConfigured, match="DJANGO_NUM_PROXIES"):
+    with pytest.raises(ImproperlyConfigured) as error:
         configured_settings()
+    assert str(error.value) == (
+        "DJANGO_NUM_PROXIES должен быть целым неотрицательным числом."
+    )
+
+
+@pytest.mark.parametrize("value, expected", [("0", 0), (" 12 ", 12), ("00012", 12)])
+def test_proxy_count_preserves_integer_values(
+    infrastructure_environment, monkeypatch, value, expected
+):
+    monkeypatch.setenv("DJANGO_NUM_PROXIES", value)
+    actual = configured_settings()["REST_FRAMEWORK"]["NUM_PROXIES"]
+    assert type(actual) is int and actual == expected
+
+
+@pytest.fixture
+def set_integer_digit_limit():
+    previous = sys.get_int_max_str_digits()
+    try:
+        yield sys.set_int_max_str_digits
+    finally:
+        sys.set_int_max_str_digits(previous)
+
+
+def test_proxy_count_accepts_active_digit_limit(
+    infrastructure_environment, monkeypatch, set_integer_digit_limit
+):
+    set_integer_digit_limit(640)
+    value = "1" * 640
+    monkeypatch.setenv("DJANGO_NUM_PROXIES", value)
+    assert configured_settings()["NUM_PROXIES"] == int(value)
+
+
+@pytest.mark.parametrize("digit", ["0", "1"])
+def test_proxy_count_rejects_exceeded_digit_limit(
+    infrastructure_environment, monkeypatch, set_integer_digit_limit, digit
+):
+    set_integer_digit_limit(640)
+    monkeypatch.setenv("DJANGO_NUM_PROXIES", digit * 641)
+    with pytest.raises(ImproperlyConfigured) as error:
+        configured_settings()
+    assert str(error.value) == (
+        "DJANGO_NUM_PROXIES должен быть целым неотрицательным числом."
+    )
+
+
+def test_proxy_count_respects_disabled_digit_limit(
+    infrastructure_environment, monkeypatch, set_integer_digit_limit
+):
+    set_integer_digit_limit(0)
+    value = "1" * 5000
+    monkeypatch.setenv("DJANGO_NUM_PROXIES", value)
+    actual = configured_settings()["NUM_PROXIES"]
+    assert type(actual) is int and actual == int(value)
 
 
 @pytest.fixture

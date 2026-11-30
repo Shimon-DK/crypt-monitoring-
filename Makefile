@@ -5,15 +5,14 @@ else
 PYTHON = .venv/bin/python
 endif
 
-.PHONY: build up down ps logs migrate test lint format quality
+.PHONY: build up down ps logs migrate test lint format format-check quality
 
 build:
 	$(COMPOSE) build
 
-# При каждом запуске явно повторяем миграции и останавливаем их потребителей.
-up: migrate
-	$(COMPOSE) up -d --wait --no-deps web worker
-	$(COMPOSE) up -d --wait --no-deps beat nginx
+# Порядок запуска и проверки зависимостей определяет Compose.
+up:
+	$(COMPOSE) up -d --wait --build
 
 down:
 	$(COMPOSE) down
@@ -24,6 +23,7 @@ ps:
 logs:
 	$(COMPOSE) logs --follow --tail=100
 
+# Явное обслуживание БД с остановкой её потребителей.
 migrate:
 	$(COMPOSE) stop nginx beat worker web
 	$(COMPOSE) up -d --wait db redis
@@ -36,7 +36,10 @@ lint:
 	$(PYTHON) -B tools/run_quality.py ruff check .
 
 format:
+	$(PYTHON) -B tools/run_quality.py ruff format .
+
+format-check:
 	$(PYTHON) -B tools/run_quality.py ruff format --check .
 
-quality: lint format
+quality: lint format-check
 	$(PYTHON) -B tools/run_quality.py mypy .

@@ -17,6 +17,7 @@ SECRET_MARKER = b"CRYPT11_SYNTHETIC_SECRET_DO_NOT_COPY"
 SECRET_FILES = (
     ".env",
     ".env.production",
+    ".env.docker",
     ".git/config",
     ".venv/secret.py",
     ".agents/secret.py",
@@ -29,6 +30,10 @@ SECRET_FILES = (
     "crypto/secret.pem",
     "crypto/management/commands/.env",
     "crypto/__pycache__/secret.py",
+    "venv/secret.py",
+    "pytest-temp/secret.py",
+    "app.log",
+    "temporary.tmp",
 )
 
 

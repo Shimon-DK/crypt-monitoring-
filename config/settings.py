@@ -1,8 +1,10 @@
 """Django configuration, independent of the legacy CLI settings."""
 
 import os
+import re
 import sys
 from datetime import timedelta
+from ipaddress import IPv6Address
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -26,7 +28,45 @@ debug_value = required_env("DJANGO_DEBUG").lower()
 if debug_value not in {"true", "false"}:
     raise ImproperlyConfigured("DJANGO_DEBUG must be True or False.")
 DEBUG = debug_value == "true"
-ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
+
+
+def allowed_hosts_from_env():
+    hosts = os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+    hosts = [host.strip().lower() for host in hosts]
+    label_pattern = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    for host in hosts:
+        if host.startswith("[") and host.endswith("]"):
+            try:
+                if "%" in host:
+                    raise ValueError
+                IPv6Address(host[1:-1])
+                continue
+            except ValueError:
+                pass
+        domain = host.removeprefix(".").removesuffix(".")
+        if (
+            not domain
+            or len(domain) > 253
+            or any(
+                re.fullmatch(label_pattern, label) is None
+                for label in domain.split(".")
+            )
+        ):
+            raise ImproperlyConfigured(
+                "DJANGO_ALLOWED_HOSTS должен содержать имена хостов без схемы, "
+                "порта и пути, разделённые запятыми; пустые значения и * запрещены."
+            )
+    return [host.removesuffix(".") for host in hosts]
+
+
+ALLOWED_HOSTS = allowed_hosts_from_env()
+_num_proxies = os.environ.get("DJANGO_NUM_PROXIES", "0").strip()
+_max_digits = sys.get_int_max_str_digits()
+if re.fullmatch(r"[0-9]+", _num_proxies) is None or 0 < _max_digits < len(_num_proxies):
+    raise ImproperlyConfigured(
+        "DJANGO_NUM_PROXIES должен быть целым неотрицательным числом."
+    )
+NUM_PROXIES = int(_num_proxies)
 
 try:
     EXCHANGE_PROVIDER = normalize_provider_name(required_env("EXCHANGE_PROVIDER"))
@@ -260,7 +300,7 @@ REST_FRAMEWORK = {
         "admin": "1000/min",
     },
     # По умолчанию не доверяем X-Forwarded-For от произвольного клиента.
-    "NUM_PROXIES": 0,
+    "NUM_PROXIES": NUM_PROXIES,
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework_simplejwt.authentication.JWTAuthentication",
         "rest_framework.authentication.SessionAuthentication",

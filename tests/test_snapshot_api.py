@@ -1,12 +1,26 @@
+import re
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 import pytest
+from django.core.cache import caches
+from django.db import DatabaseError, connection
+from django.test.utils import CaptureQueriesContext
+from django.utils.cache import get_cache_key
+from django_redis.cache import RedisCache
+from redis import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from crypto import analytics_cache
 from crypto.models import CoinPrice, Snapshot
+from crypto.snapshot_cache import REVISION_META
 from crypto.views import SnapshotViewSet
+from test_support.isolation import docker
 
 pytestmark = pytest.mark.django_db
 
@@ -402,3 +416,398 @@ def test_nested_detail_uses_two_queries_regardless_of_price_count(
         assert {price["symbol"] for price in prices} == {
             f"C{index}" for index in range(coin_count)
         }
+
+
+def detail_cache_key(response, method="GET"):
+    return get_cache_key(
+        response.wsgi_request, "snapshot-detail:v1", method, cache=caches["analytics"]
+    )
+
+
+def test_detail_miss_hit_zero_sql_and_real_ttl(
+    api_url, api_client, snapshot, django_assert_num_queries
+):
+    create_coin(snapshot)
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    with django_assert_num_queries(2):
+        miss = api_client.get(url, HTTP_ACCEPT="application/json")
+    backend: RedisCache = caches["analytics"]
+    key = detail_cache_key(miss)
+    assert key and backend.get(key).content == miss.content
+    assert 3590 <= backend.ttl(key) <= 3600
+    backend.expire(key, 100)
+    with django_assert_num_queries(0):
+        hit = api_client.get(url, HTTP_ACCEPT="application/json")
+    assert hit.status_code == 200 and hit.json() == miss.json()
+    assert hit.content == miss.content and backend.ttl(key) <= 100
+    assert hit["Content-Type"] == "application/json"
+    assert {"Accept", "X-Crypt-Cache-Revision"} <= set(hit["Vary"].split(", "))
+    assert "max-age=3600" in hit["Cache-Control"]
+    assert "private" in hit["Cache-Control"] and "no-cache" in hit["Cache-Control"]
+
+
+def test_detail_cache_is_per_id_and_list_is_not_cached(
+    api_url, api_client, snapshot, django_assert_num_queries
+):
+    other = Snapshot.objects.create()
+    for row in (snapshot, other):
+        with django_assert_num_queries(2):
+            assert (
+                api_client.get(api_url("snapshot-detail", pk=row.pk)).json()["id"]
+                == row.pk
+            )
+    for row in (snapshot, other):
+        with django_assert_num_queries(0):
+            assert (
+                api_client.get(api_url("snapshot-detail", pk=row.pk)).json()["id"]
+                == row.pk
+            )
+    with django_assert_num_queries(2):
+        assert api_client.get(api_url("snapshot-list")).status_code == 200
+
+
+def test_404_is_not_cached(api_url, api_client, django_assert_num_queries):
+    url = api_url("snapshot-detail", pk=2147483647)
+    for _ in range(2):
+        with django_assert_num_queries(1):
+            response = api_client.get(url)
+        assert response.status_code == 404
+    Snapshot.objects.create(pk=2147483647)
+    with django_assert_num_queries(2):
+        assert api_client.get(url).status_code == 200
+
+
+@pytest.mark.parametrize("html_first", [False, True])
+def test_accept_separates_json_and_uncached_browsable_api(
+    api_url, api_client, snapshot, html_first, django_assert_num_queries
+):
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    accepts = (
+        ["text/html", "application/json"]
+        if html_first
+        else ["application/json", "text/html"]
+    )
+    responses = {accept: api_client.get(url, HTTP_ACCEPT=accept) for accept in accepts}
+    html, json_response = responses["text/html"], responses["application/json"]
+    assert html.status_code == json_response.status_code == 200
+    assert b"<html" in html.content and "no-store" in html["Cache-Control"]
+    assert json_response.json()["id"] == snapshot.pk
+    # HTML может установить CSRF cookie; отдельный клиент повторяет исходный JSON.
+    client = APIClient()
+    if html_first:
+        client.cookies = api_client.cookies
+    with django_assert_num_queries(0):
+        hit = client.get(url, HTTP_ACCEPT="application/json")
+    assert hit.content == json_response.content
+    json_key = detail_cache_key(json_response)
+    html_key = detail_cache_key(html)
+    assert json_key != html_key and caches["analytics"].get(html_key) is None
+
+
+def test_client_cannot_reuse_old_revision_or_spoof_new_key(
+    api_url, api_client, snapshot, django_assert_num_queries
+):
+    coin = create_coin(snapshot)
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    first = api_client.get(url)
+    old_revision = first.wsgi_request.META[REVISION_META]
+    assert old_revision != "attacker"
+    assert analytics_cache.invalidate_analytics()
+    coin.price = 999
+    coin.save()
+    with CaptureQueriesContext(connection) as queries:
+        current = api_client.get(url, HTTP_X_CRYPT_CACHE_REVISION=old_revision)
+    assert current.json()["prices"][0]["price"] == 999
+    assert len(queries) == 2
+    assert detail_cache_key(first) != detail_cache_key(current)
+    with django_assert_num_queries(0):
+        hit = api_client.get(url, HTTP_X_CRYPT_CACHE_REVISION="another-attacker")
+    assert hit.json() == current.json()
+
+
+def test_accept_parameters_are_really_part_of_cache_key(
+    api_url, api_client, snapshot, django_assert_num_queries
+):
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    responses = []
+    for accept in ("application/json", "application/json; indent=4"):
+        with django_assert_num_queries(2):
+            miss = api_client.get(url, HTTP_ACCEPT=accept)
+        with django_assert_num_queries(0):
+            hit = api_client.get(url, HTTP_ACCEPT=accept)
+        assert hit.content == miss.content
+        responses.append(hit)
+    assert responses[0].json() == responses[1].json()
+    assert responses[0].content != responses[1].content
+    assert detail_cache_key(responses[0]) != detail_cache_key(responses[1])
+
+
+def test_browsable_html_does_not_share_user_or_csrf_content(
+    api_url, snapshot, django_user_model
+):
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    tokens = []
+    responses = []
+    for username in ("first_detail_reader", "second_detail_reader"):
+        client = APIClient()
+        client.force_authenticate(django_user_model.objects.create_user(username))
+        response = client.get(url, HTTP_ACCEPT="text/html")
+        assert response.status_code == 200
+        responses.append((username, response))
+        token = re.search(rb'"csrfToken": "([^"]+)"', response.content)
+        assert token and len(token[1]) == 64
+        tokens.append(token[1])
+    assert tokens[0] != tokens[1]
+    for username, response in responses:
+        assert username.encode() in response.content
+        assert "no-store" in response["Cache-Control"]
+
+
+def test_warm_detail_is_public_for_all_roles(
+    api_url, role_client, snapshot, django_assert_num_queries
+):
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    first = role_client.get(url)
+    # JWT по-прежнему проверяет пользователя; данные снимка повторно не читаются.
+    authentication_queries = int(bool(role_client._credentials))
+    with django_assert_num_queries(authentication_queries):
+        hit = role_client.get(url)
+    assert hit.status_code == 200 and hit.json() == first.json()
+
+
+@pytest.mark.parametrize("authentication", ["jwt", "session"])
+def test_public_detail_cache_does_not_leak_between_authenticated_readers(
+    api_url, snapshot, django_user_model, authentication
+):
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    public = APIClient().get(url, HTTP_ACCEPT="application/json")
+    clients = []
+    users = []
+    for index in range(2):
+        user = django_user_model.objects.create_user(
+            username=f"detail_partition_{index}", password="test-only-password"
+        )
+        client = APIClient()
+        if authentication == "jwt":
+            token = RefreshToken.for_user(user).access_token
+            client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        else:
+            assert client.login(username=user.username, password="test-only-password")
+        clients.append(client)
+        users.append(user)
+
+    def fetch(index, expected_data_queries):
+        with CaptureQueriesContext(connection) as queries:
+            response = clients[index].get(url, HTTP_ACCEPT="application/json")
+        assert response.status_code == 200
+        assert response.renderer_context["request"].user.pk == users[index].pk
+        data_queries = [
+            row
+            for row in queries.captured_queries
+            if '"crypto_snapshot"' in row["sql"] or '"crypto_coinprice"' in row["sql"]
+        ]
+        assert len(data_queries) == expected_data_queries
+        return response
+
+    responses = [fetch(index, 0) for index in range(2)]
+    header = "HTTP_AUTHORIZATION" if authentication == "jwt" else "HTTP_COOKIE"
+    other_header = "HTTP_COOKIE" if authentication == "jwt" else "HTTP_AUTHORIZATION"
+    assert (
+        responses[0].wsgi_request.META[header] != responses[1].wsgi_request.META[header]
+    )
+    assert all(
+        not response.wsgi_request.META.get(other_header) for response in responses
+    )
+    assert responses[0].json() == responses[1].json() == public.json()
+    for index in range(2):
+        assert fetch(index, 0).content == public.content
+
+
+@pytest.mark.parametrize("method", ["get", "head"])
+def test_warm_detail_keeps_throttling_and_head(
+    api_url, api_client, snapshot, method, django_assert_num_queries
+):
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    first = api_client.get(url)
+    for _ in range(4):
+        with django_assert_num_queries(0):
+            response = getattr(api_client, method)(url)
+        assert response.status_code == 200
+        if method == "head":
+            assert response.content == b""
+            assert response["Content-Type"] == first["Content-Type"]
+    with django_assert_num_queries(0):
+        denied = getattr(api_client, method)(url)
+    assert denied.status_code == 429 and "Retry-After" in denied
+
+
+def test_cold_head_does_not_replace_get_and_options_bypasses_cache(
+    api_url, api_client, snapshot, django_assert_num_queries
+):
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    head = api_client.head(url)
+    assert head.status_code == 200 and head.content == b""
+    with django_assert_num_queries(2):
+        response = api_client.get(url)
+    assert response.status_code == 200 and response.json()["id"] == snapshot.pk
+    options = api_client.options(url)
+    assert options.status_code == 200 and "renders" in options.json()
+
+
+def test_warm_cache_still_checks_authentication_and_permissions(
+    api_url, api_client, snapshot, monkeypatch
+):
+    from rest_framework.permissions import IsAdminUser
+
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    assert api_client.get(url).status_code == 200
+    assert api_client.get(url, HTTP_AUTHORIZATION="Bearer invalid").status_code == 401
+    monkeypatch.setattr(SnapshotViewSet, "permission_classes", (IsAdminUser,))
+    assert api_client.get(url).status_code == 401
+
+
+@pytest.mark.parametrize("error", [RedisConnectionError, RedisTimeoutError])
+@pytest.mark.parametrize("operation", ["revision", "read", "page", "write"])
+def test_analytics_failure_falls_back_without_page_cache(
+    api_url,
+    api_client,
+    snapshot,
+    monkeypatch,
+    django_assert_num_queries,
+    operation,
+    error,
+):
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    backend: RedisCache = caches["analytics"]
+    if operation in ("revision", "page"):
+        assert api_client.get(url).status_code == 200
+    if operation == "revision":
+        client = backend.client.get_client(write=True)
+        original_get = client.get
+
+        def failing_state_get(key):
+            if str(key) == backend.make_key(analytics_cache.STATE_KEY):
+                raise error("owned failure")
+            return original_get(key)
+
+        monkeypatch.setattr(client, "get", failing_state_get)
+    else:
+        client = backend.client.get_client(write=True)
+        if operation == "page":
+            original_get = client.get
+
+            def failing_page_get(key):
+                if ".cache_page." in str(key):
+                    raise error("owned failure")
+                return original_get(key)
+
+            monkeypatch.setattr(client, "get", failing_page_get)
+        else:
+            monkeypatch.setattr(
+                client,
+                "get" if operation == "read" else "set",
+                Mock(side_effect=error("owned failure")),
+            )
+    for _ in range(2):
+        with django_assert_num_queries(2):
+            response = api_client.get(url)
+        assert response.status_code == 200 and response.json()["id"] == snapshot.pk
+    if operation == "revision":
+        assert "no-store" in response["Cache-Control"]
+
+
+def test_default_cache_failure_is_fail_closed_on_warm_detail(
+    api_url, api_client, snapshot, monkeypatch, caplog
+):
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    assert api_client.get(url).status_code == 200
+    backend: RedisCache = caches["default"]
+    client = backend.client.get_client(write=True)
+    monkeypatch.setattr(
+        client, "get", Mock(side_effect=RedisConnectionError("owned failure"))
+    )
+    assert api_client.get(url).status_code == 500
+    assert "Unexpected API exception" in caplog.text
+
+
+def test_real_redis_outage_is_fail_closed_before_page_lookup(
+    api_url,
+    api_client,
+    snapshot,
+    isolated_services,
+    monkeypatch,
+    django_assert_num_queries,
+):
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    assert api_client.get(url).status_code == 200
+    revision = Mock(wraps=analytics_cache.get_revision)
+    monkeypatch.setattr(analytics_cache, "get_revision", revision)
+    isolated_services.verify()
+    container_id = isolated_services.containers["redis"]
+    docker("pause", container_id)
+    try:
+        with django_assert_num_queries(0):
+            assert api_client.get(url).status_code == 500
+        revision.assert_not_called()
+    finally:
+        docker("unpause", container_id)
+    with django_assert_num_queries(0):
+        assert api_client.get(url).status_code == 200
+
+
+@pytest.mark.parametrize("error", [DatabaseError, RuntimeError])
+def test_detail_does_not_hide_database_or_programming_errors(
+    api_url, api_client, snapshot, monkeypatch, error, caplog
+):
+    monkeypatch.setattr(
+        SnapshotViewSet, "get_object", Mock(side_effect=error("synthetic"))
+    )
+    assert api_client.get(api_url("snapshot-detail", pk=snapshot.pk)).status_code == 500
+    assert "Unexpected API exception" in caplog.text
+
+
+def test_lost_revision_makes_existing_detail_pages_unreachable(
+    api_url, api_client, snapshot, django_assert_num_queries
+):
+    coin = create_coin(snapshot)
+    url = api_url("snapshot-detail", pk=snapshot.pk)
+    first = api_client.get(url)
+    # Удаляем только известный ключ состояния в собственном Redis runner.
+    analytics_cache._connection().delete(analytics_cache._key())
+    coin.price = 123
+    coin.save()
+    with django_assert_num_queries(2):
+        current = api_client.get(url)
+    assert current.json()["prices"][0]["price"] == 123
+    assert detail_cache_key(first) != detail_cache_key(current)
+
+
+def test_detail_pages_exist_only_in_analytics_database(
+    api_url, api_client, snapshot, isolated_services
+):
+    with ExitStack() as stack:
+        clients = [
+            stack.enter_context(Redis.from_url(isolated_services.redis_url(n)))
+            for n in range(5)
+        ]
+        sentinel = "crypt13-detail-owned-sentinel"
+        try:
+            for client in clients:
+                client.set(sentinel, "preserved")
+            before = [
+                {key: client.dump(key) for key in client.scan_iter()}
+                for client in clients[:3]
+            ]
+            response = api_client.get(api_url("snapshot-detail", pk=snapshot.pk))
+            key = caches["analytics"].make_key(detail_cache_key(response))
+            assert clients[4].exists(key)
+            assert all(not client.exists(key) for client in clients[:4])
+            after = [
+                {key: client.dump(key) for key in client.scan_iter()}
+                for client in clients[:3]
+            ]
+            assert before == after
+            assert all(client.get(sentinel) == b"preserved" for client in clients)
+        finally:
+            for client in clients:
+                client.delete(sentinel)

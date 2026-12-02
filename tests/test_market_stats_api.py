@@ -230,7 +230,7 @@ def test_market_stats_view_delegates_to_service(api_url, api_client, monkeypatch
 
     assert response.status_code == 200
     assert response.json() == stats
-    get_stats.assert_called_once_with()
+    get_stats.assert_called_once_with(snapshot_id=None)
     assert reverse("market-stats", kwargs={"version": "v1"}) == URL
 
 
@@ -256,8 +256,8 @@ def test_market_stats_query_budget(
         for index in range(coin_count):
             coin_factory(snapshot, symbol=f"COIN{index}")
 
-    # По измерениям: выбор последнего Snapshot - один SQL, агрегаты - еще один.
-    expected_queries = 1 if coin_count is None else 2
+    # Miss собирает весь набор: Snapshot, агрегаты и две выборки лидеров.
+    expected_queries = 1 if coin_count is None else 4
     with django_assert_num_queries(expected_queries) as queries:
         response = api_client.get(api_url("market-stats"), {"format": "json"})
         assert response.status_code == 200
@@ -274,7 +274,11 @@ def test_market_stats_query_budget(
         }
     )
     if coin_count is not None:
-        aggregate_sql = queries.captured_queries[-1]["sql"].upper()
+        aggregate_sql = next(
+            query["sql"].upper()
+            for query in queries.captured_queries
+            if "MIN(" in query["sql"].upper()
+        )
         assert all(
             function in aggregate_sql for function in ("MIN(", "MAX(", "AVG(", "SUM(")
         )

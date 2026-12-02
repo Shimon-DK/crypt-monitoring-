@@ -381,6 +381,14 @@ def test_compose_preserves_web_cmd_and_gates_runtime(compose_configuration):
             service["environment"]["DJANGO_THROTTLE_CACHE_URL"]
             == "redis://redis:6379/3"
         )
+        assert (
+            service["environment"]["DJANGO_ANALYTICS_CACHE_URL"]
+            == "redis://redis:6379/4"
+        )
+    assert (
+        services["migrate"]["environment"]["DJANGO_ANALYTICS_CACHE_URL"]
+        == "redis://redis:6379/4"
+    )
     assert services["migrate"]["restart"] == "no"
     assert "migrate" in services["migrate"]["command"]
     assert "container_name" in services["beat"]

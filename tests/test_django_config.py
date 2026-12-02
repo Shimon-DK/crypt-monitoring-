@@ -63,6 +63,35 @@ def test_postgresql_environment_mapping(settings_environment):
     assert bool(configured["SECRET_KEY"] == settings_environment["DJANGO_SECRET_KEY"])
 
 
+@pytest.mark.parametrize("override", [False, True])
+def test_cache_aliases_are_separate_and_have_bounded_timeouts(
+    settings_environment, monkeypatch, override
+):
+    for variable, number in (
+        ("DJANGO_THROTTLE_CACHE_URL", 3),
+        ("DJANGO_ANALYTICS_CACHE_URL", 4),
+    ):
+        monkeypatch.delenv(variable, raising=False)
+        if override:
+            monkeypatch.setenv(variable, f"redis://127.0.0.1:16379/{number}")
+    configured = runpy.run_path(str(SETTINGS_FILE))
+    for alias, number, prefix in (
+        ("default", 3, "crypt-monitoring:api"),
+        ("analytics", 4, "crypt-monitoring:analytics"),
+    ):
+        cache = configured["CACHES"][alias]
+        assert cache["BACKEND"] == "django_redis.cache.RedisCache"
+        port = 16379 if override else 6379
+        assert cache["LOCATION"] == f"redis://127.0.0.1:{port}/{number}"
+        assert cache["KEY_PREFIX"] == prefix
+        assert cache["OPTIONS"]["SOCKET_CONNECT_TIMEOUT"] == 2
+        assert cache["OPTIONS"]["SOCKET_TIMEOUT"] == 3
+        assert cache["OPTIONS"]["IGNORE_EXCEPTIONS"] is (alias == "analytics")
+    assert configured["CACHES"]["default"]["OPTIONS"]["PICKLE_VERSION"] == -1
+    assert "DJANGO_REDIS_IGNORE_EXCEPTIONS" not in configured
+    assert configured["REST_FRAMEWORK"]["DEFAULT_THROTTLE_RATES"]["anon"] == "5/min"
+
+
 @pytest.mark.parametrize("name", REQUIRED_VARIABLES)
 @pytest.mark.parametrize("value", [None, "", "   "])
 def test_missing_configuration_fails_without_fallback(

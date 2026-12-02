@@ -135,15 +135,23 @@ def test_four_failed_attempts_exhaust_three_retries(collection_call):
     assert collection_call.call_count == 4
 
 
-def test_retry_keeps_successful_json_result(collection_call):
+def test_retry_keeps_successful_json_result(collection_call, monkeypatch):
     expected = {"snapshot_id": 42, "coins_count": 4}
     collection_call.side_effect = [requests.exceptions.Timeout("Таймаут"), expected]
+    # Unit-тест возвращает вымышленный id; commit и настоящий refresh проверяются
+    # отдельно на PostgreSQL/Redis в test_collect_snapshot.py.
+    refresh = Mock()
+    commit = Mock(side_effect=lambda callback: callback())
+    monkeypatch.setattr("crypto.tasks.refresh_analytics", refresh)
+    monkeypatch.setattr("crypto.tasks.transaction.on_commit", commit)
 
     result = collect_snapshot.apply(throw=False)
 
     assert result.state == "SUCCESS"
     assert result.get() == expected
     assert collection_call.call_count == 2
+    commit.assert_called_once()
+    refresh.assert_called_once_with(42, ensure_owned=ANY)
 
 
 @pytest.mark.parametrize("provider_class", [CoinGeckoProvider, CoinMarketCapProvider])

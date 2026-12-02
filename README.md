@@ -14,6 +14,7 @@ Gunicorn запускается на Linux; для Windows используйт�
 - `EXCHANGE_PROVIDER=coingecko` либо `coinmarketcap`;
 - `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`;
 - `DJANGO_THROTTLE_CACHE_URL`: общий Redis cache для всех workers, отдельная БД `/3`;
+- `DJANGO_ANALYTICS_CACHE_URL`: отдельный cache alias `analytics`, БД `/4`;
 - `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CELERY_SNAPSHOT_LOCK_URL`:
   существующие адреса Celery, без изменения их назначения.
 
@@ -46,6 +47,7 @@ docker run --rm -p 127.0.0.1:8000:8000 \
   --env DJANGO_SECRET_KEY --env DJANGO_DEBUG --env EXCHANGE_PROVIDER \
   --env POSTGRES_DB --env POSTGRES_USER --env POSTGRES_PASSWORD \
   --env POSTGRES_HOST --env POSTGRES_PORT --env DJANGO_THROTTLE_CACHE_URL \
+  --env DJANGO_ANALYTICS_CACHE_URL \
   --env CELERY_BROKER_URL --env CELERY_RESULT_BACKEND \
   --env CELERY_SNAPSHOT_LOCK_URL crypt-monitoring
 ```
@@ -90,10 +92,67 @@ Copy-Item .env.docker.example .env.docker
 
 Не используйте рабочий `.env` как файл Compose: `.env.docker` передаётся явно,
 а адреса БД и Redis задаются внутри Compose через Docker DNS. Broker, results,
-snapshot lock и throttling используют соответственно Redis DB 0, 1, 2 и 3.
+snapshot lock, default cache и analytics используют Redis DB 0, 1, 2, 3 и 4.
 Файл `.env.docker` исключён из Git и build context. Не печатайте полный вывод
 `docker compose config`, `docker inspect` или окружение с рабочими секретами;
 для проверки конфигурации используйте `config --quiet`.
+
+### Redis cache aliases
+
+| Redis DB | Назначение | Настройка адреса |
+|---|---|---|
+| `/0` | Celery broker | `CELERY_BROKER_URL` |
+| `/1` | Celery results | `CELERY_RESULT_BACKEND` |
+| `/2` | Snapshot lock | `CELERY_SNAPSHOT_LOCK_URL` |
+| `/3` | Django `default`: общий cache и throttling | `DJANGO_THROTTLE_CACHE_URL` |
+| `/4` | Django `analytics`: аналитический cache | `DJANGO_ANALYTICS_CACHE_URL` |
+
+Оба cache aliases используют `django-redis==7.0.0`. Без переопределения адреса
+на хосте это `redis://127.0.0.1:6379/3` и `redis://127.0.0.1:6379/4`.
+Compose передает адреса `redis://redis:6379/3` и `redis://redis:6379/4`
+через Docker DNS всем Django-сервисам, включая migrate.
+
+`default` сохраняет префикс `crypt-monitoring:api`, стандартную версию ключей
+и pickle-сериализацию с высшим протоколом, как у встроенного Django RedisCache.
+История throttling читается обоими backend без переименования ключей или очистки
+DB `/3`. Общий Redis сохраняет квоты между двумя Gunicorn workers; лимит
+анонимных запросов остается `5/min`. Ошибки `default` не игнорируются:
+при отказе Redis запрос завершается ошибкой по действующей fail-closed политике.
+
+`analytics` использует префикс `crypt-monitoring:analytics` и
+`IGNORE_EXCEPTIONS=True` только для этого alias. При сетевом отказе чтение
+возвращает cache miss, запись не останавливает вызывающий код. Эта настройка
+относится к API cache backend, а не к прямым вызовам redis-py. Оба aliases имеют
+`SOCKET_CONNECT_TIMEOUT=2` и `SOCKET_TIMEOUT=3` секунды.
+
+Detail `GET /api/v1/snapshots/{id}/` использует `cache_page(3600)` только
+на `SnapshotViewSet.retrieve`, alias `analytics` (DB `/4`). Прогретый анонимный
+JSON-запрос не читает PostgreSQL, но проходит authentication, permissions и
+throttling. В ключ входят URL, метод и `Vary`: Accept и внутренняя серверная
+ревизия. Публичный JSON может использовать общий server cache для разных пользователей. Входящий `X-Crypt-Cache-Revision` всегда заменяется
+значением из Redis до чтения page cache. Admin после commit меняет общую
+ревизию аналитики и detail; старые страницы становятся недоступны новым запросам
+и удаляются по TTL, без поиска или удаления ключей по шаблону. Rollback сохраняет
+ревизию. Потеря состояния Redis создает новую ревизию, а ошибка его чтения
+отключает запись page cache для запроса. При неуспешной инвалидации возможен
+старый ответ до истечения TTL; уже начавшийся запрос может завершиться старым
+ответом и при успешной инвалидации.
+
+`Vary: Accept` устанавливается до сохранения ответа. Browsable API HTML содержит
+пользователя и CSRF, поэтому получает `no-store` и формируется заново. Внешние
+ответы detail имеют `Cache-Control: private, no-cache`: браузеры и прокси должны
+повторно обратиться к серверу. Эта политика применяется после сохранения
+серверной копии и не меняет ее TTL 3600 секунд. Список снимков не кешируется.
+
+Карточка CRYPT-13 указывает Redis DB `/1` для Django cache. В текущей архитектуре
+эта БД уже принадлежит Celery results. Согласованное расхождение: сохраняем
+назначения `/0–2`, default cache в `/3`, analytics в `/4`; это также нужно явно
+отразить в будущем PR. Рабочие ключи и данные при переходе не очищаются.
+
+Изолированный runner создает собственные PostgreSQL и Redis без постоянных
+volumes, проверяет владельца ресурсов и адреса обоих aliases. Тестовые `/3`
+и `/4` находятся в этом временном Redis, а не в рабочем сервисе. Очистка cache
+в тестах разрешена только после проверки адресов runner; `FLUSHALL` не нужен.
 
 Обычный запуск — `make up`: образ собирается перед запуском сервисов.
 Для отдельной сборки доступен `make build`. Makefile использует обычные команды
@@ -258,3 +317,49 @@ HTTP-запросы к API, Swagger, OpenAPI, Django Admin и статическ
 
 Django `check` выполняется runner после тестов. Строгая проверка OpenAPI
 (`spectacular --api-version v1 --validate --fail-on-warn`) входит в тесты.
+
+## Проверка CRYPT-13
+
+Аналитика использует Django Cache API, TTL 4200 и Redis WATCH для условной
+публикации одного набора. Проверки гонок показали потерю обновления при обычном
+set и при отдельной проверке rank перед set. Lua и staging-ключей нет.
+Ключ DB /4 — `crypt-monitoring:analytics:1:v2:state`, тип string.
+При обновлении сначала завершите все старые процессы приложения и текущие задачи,
+затем запускайте все процессы новой версии. Смешанные версии не поддерживаются.
+Новый namespace заполняется из PostgreSQL; старые ключи истекают сами.
+Перенос Celery Results и очистка Redis не нужны. Переход на реальных данных
+в рамках проверок не выполнялся.
+
+Пример воспроизводимого RED (ожидается FAILED), затем GREEN без параметра мутации:
+
+```powershell
+.venv\Scripts\python.exe -B tools/run_isolated_tests.py tests/test_analytics_cache.py::test_http_miss_and_refresh_compete_without_old_overwrite -p test_support.cache_proofs --cache-proof=plain-publish -q
+.venv\Scripts\python.exe -B tools/run_isolated_tests.py tests/test_analytics_cache.py::test_http_miss_and_refresh_compete_without_old_overwrite -q
+```
+
+### Latency
+
+Исходный скрипт прежних измерений не найден. Новый benchmark:
+
+```powershell
+.venv\Scripts\python.exe -B tools/benchmark_cache.py
+```
+
+Он сравнивает исходники CRYPT-12 `542b4e19d103023cabdb4dc893ae7c2f8221fc02`
+с рабочим деревом: одинаковые пакеты, 20 Snapshot по 500 CoinPrice, два workers,
+20 прогревов и 500 измерений на endpoint. Baseline получает те же зависимости,
+включая неиспользуемый django-redis, только во временной копии. HTTP без TLS/Nginx,
+`perf_counter_ns` до полного тела; проверяются HTTP 200 и JSON. Перед запросом
+вне измерения удаляется только квота loopback IP собственного Redis. SQL считается
+отдельно через APIClient. p50/p95 — nearest rank, порядок current/baseline фиксирован;
+локальный запуск без доверительных интервалов не гарантирует production latency.
+PostgreSQL, Redis, сеть и образы принадлежат запуску, проверяются и очищаются helpers.
+
+Фактический новый запуск окончательной версии (мс):
+
+| Endpoint | Стратегия | CRYPT-12 p50/p95 | CRYPT-13 warm p50/p95 | SQL до/после |
+|---|---|---:|---:|---:|
+| /api/v1/analytics/market-stats/ | cache-aside + Celery, TTL 4200 | 12.869 / 15.681 | 1.417 / 2.790 | 2 / 0 |
+| /api/v1/analytics/top-movers/ | cache-aside + Celery, TTL 4200 | 13.516 / 16.657 | 1.335 / 2.196 | 2 / 0 |
+| /api/v1/analytics/volume-leaders/ | cache-aside + Celery, TTL 4200 | 13.627 / 16.766 | 1.458 / 2.758 | 2 / 0 |
+| /api/v1/snapshots/{id}/ (id=20) | cache_page, TTL 3600 | 22.647 / 29.686 | 2.631 / 4.761 | 2 / 0 |

@@ -182,7 +182,7 @@ def test_top_movers_view_delegates_to_service(
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [coin.pk]
-    get_coins.assert_called_once_with()
+    get_coins.assert_called_once_with(snapshot_id=snapshot.pk)
     assert reverse("top-movers", kwargs={"version": "v1"}) == URL
 
 
@@ -218,8 +218,8 @@ def test_top_movers_query_budget(
             for index in range(coin_count)
         ]
 
-    # Для JSON и HTML измерены: один SQL для последнего Snapshot и один SELECT с LIMIT.
-    expected_queries = 1 if coin_count is None else 2
+    # Miss собирает весь набор за четыре SQL независимо от числа монет.
+    expected_queries = 1 if coin_count is None else 4
     with django_assert_num_queries(expected_queries) as queries:
         response = api_client.get(api_url("top-movers"), {"format": response_format})
         assert response.status_code == 200
@@ -234,7 +234,11 @@ def test_top_movers_query_budget(
         assert response["Content-Type"].startswith("text/html")
         assert b"<html" in response.content
     if coin_count is not None:
-        price_sql = queries.captured_queries[-1]["sql"].upper()
+        price_sql = next(
+            query["sql"].upper()
+            for query in queries.captured_queries
+            if '"CHANGE_24H" DESC' in query["sql"].upper()
+        )
         assert (
             'ORDER BY "CRYPTO_COINPRICE"."CHANGE_24H" DESC, "CRYPTO_COINPRICE"."ID" ASC'
             in price_sql

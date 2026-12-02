@@ -2,16 +2,21 @@
 
 import gzip
 import json
+import os
 import re
+import signal
 import sys
 import time
 from http.client import HTTPConnection
+from importlib.metadata import version
 from pathlib import Path
-from urllib.parse import quote_from_bytes, unquote_to_bytes
+from urllib.parse import quote_from_bytes, unquote_to_bytes, urlsplit
 
 import django
 from django.conf import settings
 from django.contrib.staticfiles.storage import staticfiles_storage
+from django.core.cache import cache
+from rest_framework.throttling import AnonRateThrottle
 
 
 def request(path, method="GET", headers=None):
@@ -26,8 +31,74 @@ def request(path, method="GET", headers=None):
         connection.close()
 
 
+def shared_throttling():
+    assert sys.platform == "linux"
+    stop_signal = signal.Signals["SIGSTOP"]
+    continue_signal = signal.Signals["SIGCONT"]
+    children = Path("/proc/1/task/1/children")
+    workers = sorted(map(int, children.read_text().split()))
+    assert len(workers) == 2
+    key = AnonRateThrottle.cache_format % {"scope": "anon", "ident": "127.0.0.1"}
+    cache.delete(key)
+    assert cache.get(key) is None
+    observations = []
+
+    def stopped(pid):
+        return (
+            next(
+                line.split()[1]
+                for line in Path(f"/proc/{pid}/status").read_text().splitlines()
+                if line.startswith("State:")
+            )
+            == "T"
+        )
+
+    def wait_stopped(pid, expected):
+        deadline = time.monotonic() + 3
+        while stopped(pid) != expected:
+            assert time.monotonic() < deadline
+
+    try:
+        for active, paused in (workers, list(reversed(workers))):
+            os.kill(paused, stop_signal)
+            wait_stopped(paused, True)
+            for _ in range(3):
+                assert sorted(map(int, children.read_text().split())) == workers
+                assert stopped(paused) and not stopped(active)
+                status, headers, _ = request(
+                    "/api/v1/", headers={"Accept": "application/json"}
+                )
+                assert stopped(paused)
+                assert headers.get("Server", "").startswith("gunicorn")
+                observations.append(
+                    {"pid": active, "paused_pid": paused, "status": status}
+                )
+            os.kill(paused, continue_signal)
+            wait_stopped(paused, False)
+    finally:
+        for pid in workers:
+            try:
+                os.kill(pid, continue_signal)
+            except ProcessLookupError:
+                pass
+    assert sorted(map(int, children.read_text().split())) == workers
+    assert [row["status"] for row in observations] == [200] * 5 + [429]
+    assert len(cache.get(key)) == 5
+    return {
+        "master_pid": 1,
+        "worker_pids": workers,
+        "ip": "127.0.0.1",
+        "requests": observations,
+    }
+
+
 def main():
     django.setup()
+    cache_databases = {}
+    for alias in ("default", "analytics"):
+        location = settings.CACHES[alias]["LOCATION"]
+        assert isinstance(location, str)
+        cache_databases[alias] = urlsplit(location).path
     # Admin readiness doesn't spend the anonymous API request budget.
     for _ in range(80):
         try:
@@ -122,6 +193,9 @@ def main():
     missing, _, missing_body = request("/api/v1/does-not-exist/")
     sources = re.findall(r'(?:src|href)=["\']([^"\']+)["\']', html)
     return {
+        "django_redis_version": version("django-redis"),
+        "cache_databases": cache_databases,
+        "shared_throttling": shared_throttling(),
         "linux": sys.platform == "linux",
         "workers": len(Path("/proc/1/task/1/children").read_text().split()),
         "gunicorn": headers.get("Server", "").startswith("gunicorn"),

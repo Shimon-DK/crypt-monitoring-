@@ -4,17 +4,21 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
+from queue import Queue
+from threading import Barrier, Thread
 from unittest.mock import Mock
 
 import pytest
 from django.core.cache import cache, caches
-from django.core.cache.backends.redis import RedisCache
+from django.core.cache.backends.redis import RedisCache as BuiltinRedisCache
+from django_redis.cache import RedisCache
 from redis import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework.test import APIClient
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework_simplejwt.tokens import AccessToken
+
+from test_support.isolation import clear_test_cache
 
 SETTINGS_FILE = Path(__file__).resolve().parents[1] / "config" / "settings.py"
 pytestmark = pytest.mark.django_db
@@ -212,7 +216,7 @@ def test_cache_configuration_is_shared_and_independent_of_celery(
 
     configured = runpy.run_path(str(SETTINGS_FILE))
     configuration = configured["CACHES"]["default"]
-    assert configuration["BACKEND"] == "django.core.cache.backends.redis.RedisCache"
+    assert configuration["BACKEND"] == "django_redis.cache.RedisCache"
     assert configuration["LOCATION"] == "redis://127.0.0.1:6382/7"
     assert configuration["KEY_PREFIX"] == "crypt-monitoring:api"
     assert configured["CELERY_BROKER_URL"] == "redis://127.0.0.1:6380/0"
@@ -236,8 +240,10 @@ def test_another_process_shares_throttle_history(
     script = """
 import json
 import sys
-from django.core.cache.backends.redis import RedisCache
+from django.conf import settings
+from django_redis.cache import RedisCache
 
+settings.configure()
 configuration = json.load(sys.stdin)
 backend = RedisCache(configuration['LOCATION'], configuration)
 key = 'throttle_anon_192.0.2.1'
@@ -261,12 +267,137 @@ backend.delete(key)
 
 
 @pytest.mark.parametrize("database", [0, 1, 2])
-def test_clearing_cache_does_not_touch_celery_data(isolated_services, database):
+def test_test_cache_cleanup_does_not_touch_celery_data(isolated_services, database):
     with Redis.from_url(isolated_services.redis_url(database)) as client:
         key = "crypt11-cache-separation-test"
         try:
             client.set(key, "preserved")
-            cache.clear()
+            clear_test_cache("default")
             assert client.get(key) == b"preserved"
         finally:
             client.delete(key)
+
+
+def test_test_cache_cleanup_preserves_other_namespaces(settings, isolated_services):
+    isolated_services.validate_settings()
+    location = settings.CACHES["default"]["LOCATION"]
+    with Redis.from_url(location) as client:
+        key = "crypt13-owned-foreign-prefix"
+        try:
+            client.set(key, "preserved")
+            cache.set("cleanup-probe", "removed")
+            caches["analytics"].set("cleanup-probe", "analytics-preserved")
+            clear_test_cache("default")
+            assert cache.get("cleanup-probe") is None
+            assert client.get(key) == b"preserved"
+            assert caches["analytics"].get("cleanup-probe") == "analytics-preserved"
+        finally:
+            client.delete(key)
+
+
+def test_existing_builtin_throttle_history_survives_backend_switch(
+    settings, isolated_services, throttle_clock
+):
+    configuration = settings.CACHES["default"]
+    isolated_services.validate_redis_url(configuration["LOCATION"], 3)
+    previous = BuiltinRedisCache(
+        configuration["LOCATION"],
+        {
+            **configuration,
+            "OPTIONS": {"socket_connect_timeout": 2, "socket_timeout": 3},
+        },
+    )
+    key = "throttle_anon_192.0.2.13"
+    history = [throttle_clock[0]] * 5
+    assert previous.make_key(key) == cache.make_key(key)
+    try:
+        previous.set(key, history, timeout=60)
+        assert cache.get(key) == history
+        assert APIClient().get("/api/v1/", REMOTE_ADDR="192.0.2.13").status_code == 429
+        with Redis.from_url(configuration["LOCATION"]) as client:
+            assert 0 < client.ttl(cache.make_key(key)) <= 60
+        throttle_clock[0] += 60
+        assert APIClient().get("/api/v1/", REMOTE_ADDR="192.0.2.13").status_code == 200
+        # Обратная совместимость нужна при откате или смешанном запуске workers.
+        assert previous.get(key) == [throttle_clock[0]]
+    finally:
+        cache.delete(key)
+
+
+def test_analytics_cannot_change_throttle_history(settings, isolated_services):
+    for alias, number in (("default", 3), ("analytics", 4)):
+        isolated_services.validate_redis_url(settings.CACHES[alias]["LOCATION"], number)
+    client = APIClient()
+    for _ in range(5):
+        assert client.get("/api/v1/", REMOTE_ADDR="192.0.2.14").status_code == 200
+    key = "throttle_anon_192.0.2.14"
+    caches["analytics"].set(key, [])
+    assert len(cache.get(key)) == 5
+    caches["analytics"].delete(key)
+    assert client.get("/api/v1/", REMOTE_ADDR="192.0.2.14").status_code == 429
+
+
+def test_sequential_quota_is_shared_between_two_drf_processes(isolated_services):
+    def read_output(stream, target):
+        for line in stream:
+            target.put(line)
+
+    configuration = {
+        name: getattr(isolated_services, name)
+        for name in ("nonce", "password", "ports", "network_id", "containers")
+    }
+    processes = []
+    queues = []
+    readers = []
+    try:
+        for _ in range(2):
+            process = subprocess.Popen(
+                [sys.executable, "-B", "-m", "test_support.throttle_probe"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            processes.append(process)
+            assert process.stdin is not None and process.stdout is not None
+            output: Queue[str] = Queue()
+            queues.append(output)
+            reader = Thread(
+                target=read_output,
+                args=(process.stdout, output),
+                daemon=True,
+            )
+            readers.append(reader)
+            reader.start()
+            process.stdin.write(json.dumps(configuration) + "\n")
+            process.stdin.flush()
+        responses = []
+        worker_pids: dict[int, int] = {}
+        for index in (0, 1, 0, 1, 0, 1, 0):
+            process = processes[index]
+            assert process.stdin is not None
+            process.stdin.write(json.dumps("192.0.2.15") + "\n")
+            process.stdin.flush()
+            result = json.loads(queues[index].get(timeout=30))
+            # Windows .venv launcher может иметь отдельный PID от Python worker.
+            if index in worker_pids:
+                assert result["pid"] == worker_pids[index]
+            else:
+                worker_pids[index] = result["pid"]
+            responses.append(result["status"])
+        assert len(set(worker_pids.values())) == 2
+        assert responses == [200, 200, 200, 200, 200, 429, 429]
+        print(f"DRF workers: {worker_pids}; statuses: {responses}")
+    finally:
+        for process in processes:
+            if process.stdin is not None:
+                process.stdin.close()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+            if process.stdout is not None:
+                process.stdout.close()
+        for reader in readers:
+            reader.join(timeout=5)

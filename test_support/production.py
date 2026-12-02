@@ -266,6 +266,7 @@ def gunicorn_application(environment, database):
                     ("CELERY_RESULT_BACKEND", 1),
                     ("CELERY_SNAPSHOT_LOCK_URL", 2),
                     ("DJANGO_THROTTLE_CACHE_URL", 3),
+                    ("DJANGO_ANALYTICS_CACHE_URL", 4),
                 ):
                     values[key] = (
                         f"redis://:{environment.password}@{address}:6379/{number}"

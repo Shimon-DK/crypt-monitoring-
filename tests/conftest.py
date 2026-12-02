@@ -4,13 +4,13 @@ from unittest.mock import Mock
 
 import pytest
 from django.conf import settings
-from django.core.cache import cache
 from django.core.management import call_command
 from django.test import override_settings
 from django.urls import reverse
 
 from collection import CryptoCollection
 from models import CryptoAsset
+from test_support.isolation import clear_test_cache
 
 
 @pytest.fixture
@@ -33,8 +33,9 @@ def collected_static_files(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def reset_throttle_cache(isolated_services):
-    # Очищаем только отдельную БД cache, подтвержденную изолированным runner.
-    cache.clear()
+    # Обе БД принадлежат только runner; рабочие адреса отклоняем до очистки.
+    for alias in ("default", "analytics"):
+        clear_test_cache(alias)
 
 
 @pytest.fixture

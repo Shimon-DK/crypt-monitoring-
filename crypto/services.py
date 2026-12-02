@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from enum import Enum
 from typing import TYPE_CHECKING, TypedDict, cast
 
 from django.db import IntegrityError, transaction
@@ -83,22 +84,33 @@ def remove_watchlist_item(*, user: User, item_id: int | str) -> None:
         raise WatchlistItemNotFoundError("Запись списка отслеживания не найдена")
 
 
-def _latest_snapshot_prices() -> QuerySet[CoinPrice]:
-    snapshot_id = (
-        Snapshot.objects.order_by("-created_at", "-id")
-        .values_list("id", flat=True)
-        .first()
-    )
+class _SnapshotChoice(Enum):
+    LATEST = "latest"
+
+
+def _latest_snapshot_prices(
+    snapshot_id: int | None | _SnapshotChoice = _SnapshotChoice.LATEST,
+) -> QuerySet[CoinPrice]:
+    # Пропущенный аргумент выбирает последний снимок; явный None означает пустую БД.
+    if snapshot_id is _SnapshotChoice.LATEST:
+        snapshot_id = (
+            Snapshot.objects.order_by("-created_at", "-id")
+            .values_list("id", flat=True)
+            .first()
+        )
     if snapshot_id is None:
         return CoinPrice.objects.none()
     return CoinPrice.objects.filter(snapshot_id=snapshot_id)
 
 
-def get_market_stats() -> MarketStats:
+def get_market_stats(
+    *,
+    snapshot_id: int | None | _SnapshotChoice = _SnapshotChoice.LATEST,
+) -> MarketStats:
     # Типы полей и имена агрегатов фиксируют структуру динамического ответа ORM.
     return cast(
         MarketStats,
-        _latest_snapshot_prices().aggregate(
+        _latest_snapshot_prices(snapshot_id).aggregate(
             min_price=Min("price"),
             max_price=Max("price"),
             avg_price=Avg("price"),
@@ -107,9 +119,15 @@ def get_market_stats() -> MarketStats:
     )
 
 
-def list_top_movers() -> QuerySet[CoinPrice]:
-    return _latest_snapshot_prices().order_by("-change_24h", "id")[:10]
+def list_top_movers(
+    *,
+    snapshot_id: int | None | _SnapshotChoice = _SnapshotChoice.LATEST,
+) -> QuerySet[CoinPrice]:
+    return _latest_snapshot_prices(snapshot_id).order_by("-change_24h", "id")[:10]
 
 
-def list_volume_leaders() -> QuerySet[CoinPrice]:
-    return _latest_snapshot_prices().order_by("-total_volume", "id")[:10]
+def list_volume_leaders(
+    *,
+    snapshot_id: int | None | _SnapshotChoice = _SnapshotChoice.LATEST,
+) -> QuerySet[CoinPrice]:
+    return _latest_snapshot_prices(snapshot_id).order_by("-total_volume", "id")[:10]

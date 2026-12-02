@@ -11,8 +11,10 @@ from celery import Celery, signals
 from celery.contrib.testing.worker import start_worker
 from django.conf import settings
 from django.db import DatabaseError
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from config import celery_app
+from crypto import analytics_cache
 from crypto.models import CoinPrice, Snapshot
 from crypto.tasks import collect_snapshot
 from test_support.isolation import IsolationError
@@ -72,6 +74,30 @@ def submit(worker):
     )
     worker.results.append(result)
     return result
+
+
+def test_analytics_outage_keeps_real_worker_success_without_provider_retry(
+    worker_task, monkeypatch, assets
+):
+    previous = analytics_cache.get_analytics()
+    fetch = Mock(return_value=assets)
+    retry = Mock(side_effect=AssertionError("Повтор сбора запрещен"))
+    monkeypatch.setattr("providers.CoinGeckoProvider._get_assets", fetch)
+    monkeypatch.setattr(worker_task.task, "retry", retry)
+    with monkeypatch.context() as fault:
+        fault.setattr(
+            analytics_cache,
+            "_connection",
+            Mock(side_effect=RedisConnectionError("synthetic analytics outage")),
+        )
+        result = submit(worker_task)
+        data = result.get(timeout=15, disable_sync_subtasks=False)
+        assert result.state == "SUCCESS"
+    assert data == {"snapshot_id": Snapshot.objects.get().pk, "coins_count": 4}
+    assert analytics_cache.read_analytics()[1] == previous
+    assert CoinPrice.objects.count() == 4
+    fetch.assert_called_once()
+    retry.assert_not_called()
 
 
 @pytest.mark.parametrize(

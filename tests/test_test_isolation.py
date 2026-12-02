@@ -36,6 +36,7 @@ def environment():
 def test_cache_url_is_owned_and_separate_from_celery(environment):
     values = environment.environment()
     assert bool(values["DJANGO_THROTTLE_CACHE_URL"] == environment.redis_url(3))
+    assert bool(values["DJANGO_ANALYTICS_CACHE_URL"] == environment.redis_url(4))
 
 
 def test_public_inspection_and_owner_verification(environment, monkeypatch):
@@ -53,17 +54,44 @@ def test_public_inspection_and_owner_verification(environment, monkeypatch):
         environment.verify_owner({"Labels": {isolation.LABEL: "foreign"}})
 
 
-@pytest.mark.parametrize("fault", ["backend", "location"])
-def test_foreign_cache_is_rejected(isolated_services, settings, fault):
-    configuration = settings.CACHES["default"].copy()
+@pytest.mark.parametrize("alias, number", [("default", 3), ("analytics", 4)])
+@pytest.mark.parametrize("fault", ["backend", "location", "missing"])
+def test_foreign_cache_is_rejected(
+    environment, settings, monkeypatch, fault, alias, number
+):
+    values = environment.environment()
+    settings.DATABASES = {
+        "default": {
+            "HOST": values["POSTGRES_HOST"],
+            "PORT": values["POSTGRES_PORT"],
+            "USER": values["POSTGRES_USER"],
+            "PASSWORD": values["POSTGRES_PASSWORD"],
+            "NAME": values["POSTGRES_DB"],
+        }
+    }
+    for name in (
+        "CELERY_BROKER_URL",
+        "CELERY_RESULT_BACKEND",
+        "CELERY_SNAPSHOT_LOCK_URL",
+    ):
+        setattr(settings, name, values[name])
+    monkeypatch.setenv("CRYPT9_TEST_REDIS_URL", values["CRYPT9_TEST_REDIS_URL"])
+    settings.CACHES = {
+        name: {**settings.CACHES[name], "LOCATION": environment.redis_url(db)}
+        for name, db in (("default", 3), ("analytics", 4))
+    }
+    environment.validate_settings()
+    configuration = settings.CACHES[alias].copy()
     if fault == "backend":
         configuration["BACKEND"] = "django.core.cache.backends.locmem.LocMemCache"
     else:
-        configuration["LOCATION"] = "redis://127.0.0.1:6379/3"
-    settings.CACHES = {"default": configuration}
+        configuration["LOCATION"] = f"redis://127.0.0.1:6379/{number}"
+    settings.CACHES = {**settings.CACHES, alias: configuration}
+    if fault == "missing":
+        settings.CACHES.pop(alias)
 
     with pytest.raises(IsolationError):
-        isolated_services.validate_settings()
+        environment.validate_settings()
 
 
 @pytest.mark.parametrize(

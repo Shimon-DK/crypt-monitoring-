@@ -46,3 +46,8 @@ disallow_incomplete_defs = true
 [tool.django-stubs]
 django_settings_module = "config.typing_settings"
 strict_settings = true
+
+[[tool.mypy.overrides]]
+# django-redis 7.0.0 не поставляет py.typed или отдельные stubs.
+module = ["django_redis.*"]
+ignore_missing_imports = true

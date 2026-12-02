@@ -7,6 +7,10 @@ from typing import TYPE_CHECKING, ClassVar, cast
 from celery.result import AsyncResult
 from django.contrib.auth.models import User
 from django.db.models import Model, QuerySet
+from django.utils.cache import patch_cache_control
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import cache_page
+from django.views.decorators.vary import vary_on_headers
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
 from kombu.exceptions import DecodeError, OperationalError
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -45,7 +49,7 @@ from config import celery_app
 from provider_factory import create_exchange_provider
 from providers import ProviderUnavailableError
 
-from . import schema, services
+from . import analytics_cache, schema, services
 from .exceptions import error_response, format_error
 from .filters import CoinPriceFilterSet, SnapshotOrderingFilter
 from .models import CoinPrice, Snapshot, WatchlistItem
@@ -62,6 +66,7 @@ from .serializers import (
     UserTokenRefreshSerializer,
     WatchlistItemSerializer,
 )
+from .snapshot_cache import REVISION_HEADER, REVISION_META, snapshot_revision
 from .tasks import collect_snapshot
 
 if TYPE_CHECKING:
@@ -106,8 +111,7 @@ class MarketStatsView(GenericAPIView[Model]):
         examples=[schema.MARKET_STATS_EXAMPLE],
     )
     def get(self, request: Request, *args: object, **kwargs: str) -> Response:
-        serializer = self.get_serializer(services.get_market_stats())
-        return Response(serializer.data)
+        return Response(analytics_cache.get_analytics()["market_stats"])
 
 
 class TopMoversView(APIView):
@@ -123,8 +127,7 @@ class TopMoversView(APIView):
         examples=[schema.COIN_EXAMPLE],
     )
     def get(self, request: Request, *args: object, **kwargs: str) -> Response:
-        serializer = CoinPriceSerializer(services.list_top_movers(), many=True)
-        return Response(serializer.data)
+        return Response(analytics_cache.get_analytics()["top_movers"])
 
 
 class VolumeLeadersView(APIView):
@@ -140,8 +143,7 @@ class VolumeLeadersView(APIView):
         examples=[schema.COIN_EXAMPLE],
     )
     def get(self, request: Request, *args: object, **kwargs: str) -> Response:
-        serializer = CoinPriceSerializer(services.list_volume_leaders(), many=True)
-        return Response(serializer.data)
+        return Response(analytics_cache.get_analytics()["volume_leaders"])
 
 
 @extend_schema_view(
@@ -182,6 +184,23 @@ class SnapshotViewSet(ReadOnlyModelViewSet[Snapshot]):
     filter_backends = [SnapshotOrderingFilter]
     ordering_fields = ("created_at", "total_market_cap")
     ordering = ("-created_at", "-id")
+
+    @method_decorator(snapshot_revision)
+    @method_decorator(
+        cache_page(3600, cache="analytics", key_prefix="snapshot-detail:v1")
+    )
+    @method_decorator(
+        vary_on_headers("Accept", REVISION_HEADER, "Authorization", "Cookie")
+    )
+    def retrieve(self, request: Request, *args: object, **kwargs: str) -> Response:
+        response = super().retrieve(request, *args, **kwargs)
+        if (
+            not request.META[REVISION_META]
+            or request.accepted_renderer.format != "json"
+        ):
+            # HTML содержит пользователя и CSRF; при сбое ревизии кеш недоступен.
+            patch_cache_control(response, no_store=True)
+        return response
 
     def get_queryset(self) -> QuerySet[Snapshot]:
         queryset = super().get_queryset()

@@ -27,6 +27,18 @@ def require_environment():
     return _active_environment
 
 
+def clear_test_cache(alias: str) -> None:
+    """Удаляет только ключи alias в подтвержденном временном Redis."""
+    from django.core.cache import caches
+    from django_redis.cache import RedisCache
+
+    if alias not in {"default", "analytics"}:
+        raise IsolationError("Очистка неизвестного cache alias запрещена.")
+    require_environment().validate_settings()
+    backend: RedisCache = caches[alias]
+    backend.delete_pattern("*")
+
+
 def docker(*arguments):
     result = subprocess.run(
         ["docker", *arguments],
@@ -267,10 +279,13 @@ class TemporaryServices:
         ):
             self.validate_redis_url(getattr(settings, name), number)
         self.validate_redis_url(os.environ.get("CRYPT9_TEST_REDIS_URL"))
-        cache = settings.CACHES["default"]
-        if cache["BACKEND"] != "django.core.cache.backends.redis.RedisCache":
-            raise IsolationError("Для throttling требуется временный Redis cache.")
-        self.validate_redis_url(cache["LOCATION"], 3)
+        for alias, number in (("default", 3), ("analytics", 4)):
+            cache = settings.CACHES.get(alias, {})
+            if cache.get("BACKEND") != "django_redis.cache.RedisCache":
+                raise IsolationError(
+                    "Для тестов требуется временный django-redis cache."
+                )
+            self.validate_redis_url(cache.get("LOCATION"), number)
 
     def environment(self):
         return {
@@ -290,6 +305,7 @@ class TemporaryServices:
             "CELERY_RESULT_BACKEND": self.redis_url(1),
             "CELERY_SNAPSHOT_LOCK_URL": self.redis_url(2),
             "DJANGO_THROTTLE_CACHE_URL": self.redis_url(3),
+            "DJANGO_ANALYTICS_CACHE_URL": self.redis_url(4),
         }
 
     def close(self):

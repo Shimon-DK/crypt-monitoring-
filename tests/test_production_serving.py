@@ -59,11 +59,25 @@ def test_gunicorn_linux_with_production_settings(serving_report):
         == "whitenoise.storage.CompressedManifestStaticFilesStorage"
     )
     assert serving_report["safe_404"]
+    assert serving_report["django_redis_version"] == "7.0.0"
+    assert serving_report["cache_databases"] == {"default": "/3", "analytics": "/4"}
 
 
 def test_real_http_api_and_swagger(serving_report):
     for check in ("root", "snapshots", "docs", "schema", "local_assets"):
         assert serving_report[check], check
+
+
+def test_two_gunicorn_workers_share_sequential_anonymous_quota(serving_report):
+    report = serving_report["shared_throttling"]
+    assert report["master_pid"] == 1 and report["ip"] == "127.0.0.1"
+    assert len(set(report["worker_pids"])) == 2
+    rows = report["requests"]
+    assert [row["status"] for row in rows] == [200, 200, 200, 200, 200, 429]
+    assert {row["pid"] for row in rows} == set(report["worker_pids"])
+    assert all(row["pid"] != row["paused_pid"] for row in rows)
+    assert rows[0]["pid"] != rows[-1]["pid"]
+    print("Gunicorn shared quota:", report)
 
 
 def test_production_image_contains_no_synthetic_secrets(serving_report):

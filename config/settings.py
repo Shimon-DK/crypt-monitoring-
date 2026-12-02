@@ -218,13 +218,31 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 CACHES = {
     "default": {
-        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "BACKEND": "django_redis.cache.RedisCache",
         # Отдельная БД и префикс не затрагивают очереди и результаты Celery.
         "LOCATION": os.environ.get(
             "DJANGO_THROTTLE_CACHE_URL", "redis://127.0.0.1:6379/3"
         ),
         "KEY_PREFIX": "crypt-monitoring:api",
-        "OPTIONS": {"socket_connect_timeout": 2, "socket_timeout": 3},
+        "OPTIONS": {
+            "SOCKET_CONNECT_TIMEOUT": 2,
+            "SOCKET_TIMEOUT": 3,
+            "IGNORE_EXCEPTIONS": False,
+            # Сохраняем протокол встроенного Django RedisCache.
+            "PICKLE_VERSION": -1,
+        },
+    },
+    "analytics": {
+        "BACKEND": "django_redis.cache.RedisCache",
+        "LOCATION": os.environ.get(
+            "DJANGO_ANALYTICS_CACHE_URL", "redis://127.0.0.1:6379/4"
+        ),
+        "KEY_PREFIX": "crypt-monitoring:analytics",
+        "OPTIONS": {
+            "SOCKET_CONNECT_TIMEOUT": 2,
+            "SOCKET_TIMEOUT": 3,
+            "IGNORE_EXCEPTIONS": True,
+        },
     },
 }
 

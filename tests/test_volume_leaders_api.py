@@ -185,7 +185,7 @@ def test_volume_leaders_view_delegates_to_service(
 
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == [coin.pk]
-    get_coins.assert_called_once_with()
+    get_coins.assert_called_once_with(snapshot_id=snapshot.pk)
     assert reverse("volume-leaders", kwargs={"version": "v1"}) == URL
 
 
@@ -221,8 +221,8 @@ def test_volume_leaders_query_budget(
             for index in range(coin_count)
         ]
 
-    # Бюджет включает формирование ответа; без Snapshot выборка цен не выполняется.
-    expected_queries = 1 if coin_count is None else 2
+    # Бюджет включает весь набор; без Snapshot выборки цен не выполняются.
+    expected_queries = 1 if coin_count is None else 4
     with django_assert_num_queries(expected_queries) as queries:
         response = api_client.get(
             api_url("volume-leaders"), {"format": response_format}

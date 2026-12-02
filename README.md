@@ -128,8 +128,8 @@ DB `/3`. Общий Redis сохраняет квоты между двумя Gu
 Detail `GET /api/v1/snapshots/{id}/` использует `cache_page(3600)` только
 на `SnapshotViewSet.retrieve`, alias `analytics` (DB `/4`). Прогретый анонимный
 JSON-запрос не читает PostgreSQL, но проходит authentication, permissions и
-throttling. В ключ входят URL, метод и `Vary`: Accept, Cookie, Authorization и
-внутренняя серверная ревизия. Входящий `X-Crypt-Cache-Revision` всегда заменяется
+throttling. В ключ входят URL, метод и `Vary`: Accept и внутренняя серверная
+ревизия. Публичный JSON может использовать общий server cache для разных пользователей. Входящий `X-Crypt-Cache-Revision` всегда заменяется
 значением из Redis до чтения page cache. Admin после commit меняет общую
 ревизию аналитики и detail; старые страницы становятся недоступны новым запросам
 и удаляются по TTL, без поиска или удаления ключей по шаблону. Rollback сохраняет
@@ -317,3 +317,49 @@ HTTP-запросы к API, Swagger, OpenAPI, Django Admin и статическ
 
 Django `check` выполняется runner после тестов. Строгая проверка OpenAPI
 (`spectacular --api-version v1 --validate --fail-on-warn`) входит в тесты.
+
+## Проверка CRYPT-13
+
+Аналитика использует Django Cache API, TTL 4200 и Redis WATCH для условной
+публикации одного набора. Проверки гонок показали потерю обновления при обычном
+set и при отдельной проверке rank перед set. Lua и staging-ключей нет.
+Ключ DB /4 — `crypt-monitoring:analytics:1:v2:state`, тип string.
+При обновлении сначала завершите все старые процессы приложения и текущие задачи,
+затем запускайте все процессы новой версии. Смешанные версии не поддерживаются.
+Новый namespace заполняется из PostgreSQL; старые ключи истекают сами.
+Перенос Celery Results и очистка Redis не нужны. Переход на реальных данных
+в рамках проверок не выполнялся.
+
+Пример воспроизводимого RED (ожидается FAILED), затем GREEN без параметра мутации:
+
+```powershell
+.venv\Scripts\python.exe -B tools/run_isolated_tests.py tests/test_analytics_cache.py::test_http_miss_and_refresh_compete_without_old_overwrite -p test_support.cache_proofs --cache-proof=plain-publish -q
+.venv\Scripts\python.exe -B tools/run_isolated_tests.py tests/test_analytics_cache.py::test_http_miss_and_refresh_compete_without_old_overwrite -q
+```
+
+### Latency
+
+Исходный скрипт прежних измерений не найден. Новый benchmark:
+
+```powershell
+.venv\Scripts\python.exe -B tools/benchmark_cache.py
+```
+
+Он сравнивает исходники CRYPT-12 `542b4e19d103023cabdb4dc893ae7c2f8221fc02`
+с рабочим деревом: одинаковые пакеты, 20 Snapshot по 500 CoinPrice, два workers,
+20 прогревов и 500 измерений на endpoint. Baseline получает те же зависимости,
+включая неиспользуемый django-redis, только во временной копии. HTTP без TLS/Nginx,
+`perf_counter_ns` до полного тела; проверяются HTTP 200 и JSON. Перед запросом
+вне измерения удаляется только квота loopback IP собственного Redis. SQL считается
+отдельно через APIClient. p50/p95 — nearest rank, порядок current/baseline фиксирован;
+локальный запуск без доверительных интервалов не гарантирует production latency.
+PostgreSQL, Redis, сеть и образы принадлежат запуску, проверяются и очищаются helpers.
+
+Фактический новый запуск окончательной версии (мс):
+
+| Endpoint | Стратегия | CRYPT-12 p50/p95 | CRYPT-13 warm p50/p95 | SQL до/после |
+|---|---|---:|---:|---:|
+| /api/v1/analytics/market-stats/ | cache-aside + Celery, TTL 4200 | 12.869 / 15.681 | 1.417 / 2.790 | 2 / 0 |
+| /api/v1/analytics/top-movers/ | cache-aside + Celery, TTL 4200 | 13.516 / 16.657 | 1.335 / 2.196 | 2 / 0 |
+| /api/v1/analytics/volume-leaders/ | cache-aside + Celery, TTL 4200 | 13.627 / 16.766 | 1.458 / 2.758 | 2 / 0 |
+| /api/v1/snapshots/{id}/ (id=20) | cache_page, TTL 3600 | 22.647 / 29.686 | 2.631 / 4.761 | 2 / 0 |

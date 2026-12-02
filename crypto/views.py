@@ -187,11 +187,9 @@ class SnapshotViewSet(ReadOnlyModelViewSet[Snapshot]):
 
     @method_decorator(snapshot_revision)
     @method_decorator(
-        cache_page(3600, cache="analytics", key_prefix="snapshot-detail:v1")
+        cache_page(60 * 60, cache="analytics", key_prefix="snapshot-detail:v1")
     )
-    @method_decorator(
-        vary_on_headers("Accept", REVISION_HEADER, "Authorization", "Cookie")
-    )
+    @method_decorator(vary_on_headers(REVISION_HEADER))
     def retrieve(self, request: Request, *args: object, **kwargs: str) -> Response:
         response = super().retrieve(request, *args, **kwargs)
         if (

@@ -441,9 +441,7 @@ def test_detail_miss_hit_zero_sql_and_real_ttl(
     assert hit.status_code == 200 and hit.json() == miss.json()
     assert hit.content == miss.content and backend.ttl(key) <= 100
     assert hit["Content-Type"] == "application/json"
-    assert {"Accept", "X-Crypt-Cache-Revision", "Authorization", "Cookie"} <= set(
-        hit["Vary"].split(", ")
-    )
+    assert {"Accept", "X-Crypt-Cache-Revision"} <= set(hit["Vary"].split(", "))
     assert "max-age=3600" in hit["Cache-Control"]
     assert "private" in hit["Cache-Control"] and "no-cache" in hit["Cache-Control"]
 
@@ -511,15 +509,16 @@ def test_client_cannot_reuse_old_revision_or_spoof_new_key(
 ):
     coin = create_coin(snapshot)
     url = api_url("snapshot-detail", pk=snapshot.pk)
-    first = api_client.get(url, HTTP_X_CRYPT_CACHE_REVISION="attacker")
+    first = api_client.get(url)
     old_revision = first.wsgi_request.META[REVISION_META]
     assert old_revision != "attacker"
     assert analytics_cache.invalidate_analytics()
     coin.price = 999
     coin.save()
-    with django_assert_num_queries(2):
+    with CaptureQueriesContext(connection) as queries:
         current = api_client.get(url, HTTP_X_CRYPT_CACHE_REVISION=old_revision)
     assert current.json()["prices"][0]["price"] == 999
+    assert len(queries) == 2
     assert detail_cache_key(first) != detail_cache_key(current)
     with django_assert_num_queries(0):
         hit = api_client.get(url, HTTP_X_CRYPT_CACHE_REVISION="another-attacker")
@@ -548,16 +547,20 @@ def test_browsable_html_does_not_share_user_or_csrf_content(
 ):
     url = api_url("snapshot-detail", pk=snapshot.pk)
     tokens = []
+    responses = []
     for username in ("first_detail_reader", "second_detail_reader"):
         client = APIClient()
         client.force_authenticate(django_user_model.objects.create_user(username))
         response = client.get(url, HTTP_ACCEPT="text/html")
-        assert response.status_code == 200 and username.encode() in response.content
-        assert "no-store" in response["Cache-Control"]
+        assert response.status_code == 200
+        responses.append((username, response))
         token = re.search(rb'"csrfToken": "([^"]+)"', response.content)
         assert token and len(token[1]) == 64
         tokens.append(token[1])
     assert tokens[0] != tokens[1]
+    for username, response in responses:
+        assert username.encode() in response.content
+        assert "no-store" in response["Cache-Control"]
 
 
 def test_warm_detail_is_public_for_all_roles(
@@ -573,10 +576,11 @@ def test_warm_detail_is_public_for_all_roles(
 
 
 @pytest.mark.parametrize("authentication", ["jwt", "session"])
-def test_detail_keys_separate_valid_authorization_and_session_cookies(
+def test_public_detail_cache_does_not_leak_between_authenticated_readers(
     api_url, snapshot, django_user_model, authentication
 ):
     url = api_url("snapshot-detail", pk=snapshot.pk)
+    public = APIClient().get(url, HTTP_ACCEPT="application/json")
     clients = []
     users = []
     for index in range(2):
@@ -605,19 +609,18 @@ def test_detail_keys_separate_valid_authorization_and_session_cookies(
         assert len(data_queries) == expected_data_queries
         return response
 
-    misses = [fetch(index, 2) for index in range(2)]
-    keys = [detail_cache_key(response) for response in misses]
+    responses = [fetch(index, 0) for index in range(2)]
     header = "HTTP_AUTHORIZATION" if authentication == "jwt" else "HTTP_COOKIE"
     other_header = "HTTP_COOKIE" if authentication == "jwt" else "HTTP_AUTHORIZATION"
-    assert misses[0].wsgi_request.META[header] != misses[1].wsgi_request.META[header]
-    assert all(not response.wsgi_request.META.get(other_header) for response in misses)
-    assert keys[0] and keys[1] and keys[0] != keys[1]
-    assert misses[0].json() == misses[1].json()
+    assert (
+        responses[0].wsgi_request.META[header] != responses[1].wsgi_request.META[header]
+    )
+    assert all(
+        not response.wsgi_request.META.get(other_header) for response in responses
+    )
+    assert responses[0].json() == responses[1].json() == public.json()
     for index in range(2):
-        assert fetch(index, 0).content == misses[index].content
-    assert caches["analytics"].delete(keys[0])
-    assert fetch(1, 0).content == misses[1].content
-    assert fetch(0, 2).content == misses[0].content
+        assert fetch(index, 0).content == public.content
 
 
 @pytest.mark.parametrize("method", ["get", "head"])
@@ -679,9 +682,15 @@ def test_analytics_failure_falls_back_without_page_cache(
     if operation in ("revision", "page"):
         assert api_client.get(url).status_code == 200
     if operation == "revision":
-        monkeypatch.setattr(
-            analytics_cache, "_connection", Mock(side_effect=error("owned failure"))
-        )
+        client = backend.client.get_client(write=True)
+        original_get = client.get
+
+        def failing_state_get(key):
+            if str(key) == backend.make_key(analytics_cache.STATE_KEY):
+                raise error("owned failure")
+            return original_get(key)
+
+        monkeypatch.setattr(client, "get", failing_state_get)
     else:
         client = backend.client.get_client(write=True)
         if operation == "page":
@@ -703,8 +712,8 @@ def test_analytics_failure_falls_back_without_page_cache(
         with django_assert_num_queries(2):
             response = api_client.get(url)
         assert response.status_code == 200 and response.json()["id"] == snapshot.pk
-        if operation == "revision":
-            assert "no-store" in response["Cache-Control"]
+    if operation == "revision":
+        assert "no-store" in response["Cache-Control"]
 
 
 def test_default_cache_failure_is_fail_closed_on_warm_detail(

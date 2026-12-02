@@ -32,8 +32,6 @@ def snapshot_revision(
         # применяем следующим callback, после сохранения серверной копии.
         if isinstance(response, SimpleTemplateResponse):
             response.add_post_render_callback(_require_revalidation)
-        else:
-            _require_revalidation(response)
         return response
 
     return wrapped

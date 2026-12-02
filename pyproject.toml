@@ -47,6 +47,12 @@ disallow_incomplete_defs = true
 django_settings_module = "config.typing_settings"
 strict_settings = true
 
+[tool.coverage.run]
+omit = [".venv/*", "pytest-temp/*", ".pytest_cache/*", ".agents/*", ".codex/*"]
+
+[tool.coverage.report]
+include_namespace_packages = true
+
 [[tool.mypy.overrides]]
 # django-redis 7.0.0 не поставляет py.typed или отдельные stubs.
 module = ["django_redis.*"]

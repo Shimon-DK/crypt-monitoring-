@@ -319,20 +319,15 @@ def test_redis_failure_after_commit_keeps_snapshot_and_previous_cache(
     previous = analytics_cache.get_analytics()
     secret = "CRYPT13_REDIS_REFRESH_SECRET"
     client = analytics_cache._connection()
-    register = client.register_script
-
-    def fail_script(source):
-        selected = (
-            analytics_cache._READ if phase == "read" else analytics_cache._PUBLISH
-        )
-        if source == selected:
-            return Mock(side_effect=error(secret))
-        return register(source)
 
     retry = Mock(side_effect=AssertionError("Повтор сбора запрещен"))
     monkeypatch.setattr(collect_snapshot, "retry", retry)
     with monkeypatch.context() as fault:
-        fault.setattr(client, "register_script", fail_script)
+        fault.setattr(
+            client,
+            "get" if phase == "read" else "pipeline",
+            Mock(side_effect=error(secret)),
+        )
         fault.setattr(analytics_cache, "_connection", lambda: client)
         result = collect_snapshot.apply(kwargs={"source": "coingecko"}, throw=True)
     assert result.state == "SUCCESS"

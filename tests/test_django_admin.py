@@ -321,7 +321,7 @@ def test_redis_failure_keeps_successful_admin_write_and_bounded_cache(
     data = form_payload(latest)
     data["prices-0-price"] = "99"
     with monkeypatch.context() as fault:
-        fault.setattr(cache, "_connection", Mock(side_effect=error(secret)))
+        fault.setattr(redis_client, "set", Mock(side_effect=error(secret)))
         response = post_change(admin_client, latest, data)
     assert response.status_code == 302 and latest.prices.get().price == 99
     assert cache.read_analytics() == (revision, previous)

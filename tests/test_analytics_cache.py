@@ -1,6 +1,8 @@
 """Cache-aside и протокол ревизий на собственных PostgreSQL/Redis runner."""
 
 import json
+import os
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -10,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 from django.core.cache import caches
 from django.db import DatabaseError, connections
+from django_redis.cache import RedisCache
 from redis import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ResponseError
@@ -17,7 +20,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from rest_framework.test import APIClient
 
 from crypto import analytics_cache as cache
-from crypto import services
+from crypto import services, tasks
 from crypto.models import CoinPrice, Snapshot
 from crypto.serializers import CoinPriceSerializer, MarketStatsSerializer
 
@@ -111,13 +114,47 @@ def test_no_snapshots_are_cached_without_queries_on_hit(
 def test_complete_serialized_bundle_and_hard_ttl(snapshots, redis_client, state_key):
     expected = expected_analytics()
     assert cache.get_analytics() == expected
-    state = redis_client.hgetall(state_key)
-    assert set(state) == {b"revision", b"rank", b"payload"}
-    assert json.loads(state[b"payload"]) == expected
+    backend: RedisCache = caches["analytics"]
+    state = backend.get(cache.STATE_KEY)
+    assert set(state) == {"revision", "rank", "data"}
+    assert state["data"] == expected
+    assert redis_client.type(state_key) == b"string"
     assert 4190 <= redis_client.ttl(state_key) <= 4200
     redis_client.expire(state_key, 100)
     assert cache.get_analytics() == expected
     assert redis_client.ttl(state_key) <= 100  # Hit не продлевает срок жизни.
+
+
+def test_real_redis_cli_key_and_ttl(snapshots, isolated_services, state_key, api_url):
+    response = APIClient().get(api_url("top-movers"))
+    assert response.status_code == 200 and response.json()
+    isolated_services.verify()
+    result = subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-i",
+            "--env",
+            "REDISCLI_AUTH",
+            isolated_services.containers["redis"],
+            "redis-cli",
+            "--no-auth-warning",
+            "-n",
+            "4",
+        ],
+        input=f"ECHO Redis_DB_4\nKEYS *\nTYPE {state_key}\nTTL {state_key}\n",
+        env={**os.environ, "REDISCLI_AUTH": isolated_services.password},
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 0
+    output = result.stdout.splitlines()
+    assert output[:3] == ["Redis_DB_4", state_key, "string"]
+    assert 4190 <= int(output[-1]) <= 4200
+    print("redis-cli -n 4:")
+    print(result.stdout, end="")
 
 
 def test_expiry_rebuilds_and_does_not_resurrect_old_revision(
@@ -142,12 +179,11 @@ def test_expiry_rebuilds_and_does_not_resurrect_old_revision(
     assert new_revision != revision
 
 
-def test_lost_redis_state_and_script_cache_recover(snapshots, redis_client, state_key):
+def test_lost_redis_state_recovers(snapshots, redis_client, state_key):
     expected = cache.get_analytics()
     revision, _ = cache.read_analytics()
     # Удаляем только ключ этого протокола в собственном Redis, без FLUSHDB.
     redis_client.delete(state_key)
-    redis_client.script_flush()  # Временный Redis целиком принадлежит runner.
     assert cache.get_analytics() == expected
     new_revision, _ = cache.read_analytics()
     assert new_revision != revision
@@ -157,6 +193,71 @@ def test_lost_redis_state_and_script_cache_recover(snapshots, redis_client, stat
         snapshot=snapshots[0],
         data=cache.build_analytics(snapshots[0]),
     )
+
+
+def test_coordinated_upgrade_ignores_legacy_hash_without_deleting_it(
+    snapshots, redis_client, django_assert_num_queries
+):
+    backend = caches["analytics"]
+    old_key = backend.make_key("v1:state")
+    redis_client.hset(
+        old_key,
+        mapping={
+            "revision": "old-version",
+            "rank": "legacy",
+            "payload": json.dumps(cache.build_analytics(snapshots[0])),
+        },
+    )
+    redis_client.expire(old_key, 4200)
+    preserved = redis_client.dump(old_key)
+    with django_assert_num_queries(4):
+        expected = cache.get_analytics()
+    assert expected == cache.build_analytics(snapshots[1])
+    with django_assert_num_queries(0):
+        assert cache.get_analytics() == expected
+    assert redis_client.dump(old_key) == preserved
+
+
+def test_cache_api_serializes_and_reads_published_bundle(snapshots, monkeypatch):
+    backend = caches["analytics"]
+    set_value, get_value = Mock(wraps=backend.set), Mock(wraps=backend.get)
+    monkeypatch.setattr(backend, "set", set_value)
+    monkeypatch.setattr(backend, "get", get_value)
+    expected = cache.get_analytics()
+    key, state = set_value.call_args.args
+    assert key == cache.STATE_KEY and state["data"] == expected
+    assert set_value.call_args.kwargs["timeout"] == 4200
+    assert cache.get_analytics() == expected
+    assert get_value.call_args.args == (cache.STATE_KEY,)
+
+
+def test_failed_cache_write_does_not_replace_published_bundle(snapshots, monkeypatch):
+    expected = cache.get_analytics()
+    revision, _ = cache.read_analytics()
+    assert revision is not None
+    newer = Snapshot.objects.create(created_at=TIMESTAMP + timedelta(days=1))
+    failed_write = Mock(return_value=None)
+    monkeypatch.setattr(caches["analytics"], "set", failed_write)
+    assert not cache.publish_analytics(
+        revision=revision,
+        snapshot=newer,
+        data=cache.build_analytics(newer),
+    )
+    failed_write.assert_called_once()
+    assert cache.read_analytics()[1] == expected
+
+
+@pytest.mark.parametrize("operation", ["get", "set"])
+@pytest.mark.parametrize("error", [RedisConnectionError, RedisTimeoutError])
+def test_cache_api_failure_falls_back_to_postgresql(
+    api_url, snapshots, monkeypatch, operation, error
+):
+    expected = expected_analytics()["market_stats"]
+    backend: RedisCache = caches["analytics"]
+    client = backend.client.get_client(write=True)
+    monkeypatch.setattr(client, operation, Mock(side_effect=error("owned failure")))
+    response = APIClient().get(api_url("market-stats"))
+    assert response.status_code == 200 and response.json() == expected
 
 
 def test_late_old_result_cannot_overwrite_new_snapshot(snapshots):
@@ -211,20 +312,15 @@ def test_network_failure_falls_back_without_affecting_throttling(
     api_url, snapshots, monkeypatch, error, phase
 ):
     expected = expected_analytics()["market_stats"]
-    original = cache._connection
-    connection = original()
     if phase == "read":
-        monkeypatch.setattr(cache, "_connection", Mock(side_effect=error("test only")))
+        backend: RedisCache = caches["analytics"]
+        connection = backend.client.get_client(write=True)
+        for operation in ("get", "set"):
+            monkeypatch.setattr(
+                connection, operation, Mock(side_effect=error("test only"))
+            )
     else:
-        register = connection.register_script
-
-        def selective_register(source):
-            if source == cache._PUBLISH:
-                return Mock(side_effect=error("test only"))
-            return register(source)
-
-        monkeypatch.setattr(connection, "register_script", selective_register)
-        monkeypatch.setattr(cache, "_connection", lambda: connection)
+        monkeypatch.setattr(cache, "_connection", Mock(side_effect=error("test only")))
     client = APIClient()
     for _ in range(5):
         response = client.get(api_url("market-stats"))
@@ -280,23 +376,43 @@ def test_publication_is_atomic_for_readers(snapshots, redis_client, monkeypatch)
     second = {metric: "second" for _, metric in ENDPOINTS}
     assert cache.publish_analytics(revision=revision, snapshot=old, data=first)
     ready = Barrier(5)
+    staged, observed = Barrier(5), Barrier(5)
     published = Event()
-    publisher = current_thread()
     commands = []
-    execute = redis_client.execute_command
-    script_sha = redis_client.script_load(cache._PUBLISH)
+    make_pipeline = redis_client.pipeline
+    backend = caches["analytics"]
+    set_value = backend.set
+
+    def stage_before_publication(key, value, **kwargs):
+        result = set_value(key, value, **kwargs)
+        assert backend.get(key)["data"] == first
+        staged.wait(timeout=10)
+        observed.wait(timeout=10)
+        return result
+
+    monkeypatch.setattr(backend, "set", stage_before_publication)
 
     def track_publication(*args, **kwargs):
-        if current_thread() is publisher:
-            commands.append(args)
-        return execute(*args, **kwargs)
+        pipeline = make_pipeline(*args, **kwargs)
+        execute = pipeline.execute
+
+        def execute_once(*args, **kwargs):
+            assert pipeline.watching and pipeline.explicit_transaction
+            commands.extend(pipeline.command_stack)
+            return execute(*args, **kwargs)
+
+        monkeypatch.setattr(pipeline, "execute", execute_once)
+        return pipeline
 
     monkeypatch.setattr(cache, "_connection", lambda: redis_client)
-    monkeypatch.setattr(redis_client, "execute_command", track_publication)
+    monkeypatch.setattr(redis_client, "pipeline", track_publication)
 
     def reader():
         assert cache.read_analytics()[1] == first
         ready.wait(timeout=10)
+        staged.wait(timeout=10)
+        assert cache.read_analytics()[1] == first
+        observed.wait(timeout=10)
         assert published.wait(timeout=10)
         assert cache.read_analytics()[1] == second
 
@@ -311,13 +427,11 @@ def test_publication_is_atomic_for_readers(snapshots, redis_client, monkeypatch)
             published.set()
         for future in futures:
             future.result(timeout=15)
-    # Читатель не выполняется внутри Lua: проверяем одну атомарную команду
-    # публикации и полный payload, а не случайное пересечение потоков.
     assert len(commands) == 1
-    command, sha, key_count, key, expected_revision, rank, payload, ttl = commands[0]
-    assert (command, sha, key_count, key) == ("EVALSHA", script_sha, 1, cache._key())
-    assert expected_revision == revision and rank == cache._snapshot_rank(latest)
-    assert json.loads(payload) == second and ttl == cache.ANALYTICS_TTL
+    command, options = commands[0]
+    assert command[:2] == ("SET", cache._key())
+    assert command[-2:] == ("PX", 4_200_000)
+    assert backend.get(cache.STATE_KEY)["data"] == second
     assert cache.read_analytics()[1] == second
 
 
@@ -326,7 +440,7 @@ def test_cache_key_does_not_appear_in_other_databases(
 ):
     cache.get_analytics()
     assert redis_client.exists(state_key)
-    assert state_key == "crypt-monitoring:analytics:1:v1:state"
+    assert state_key == "crypt-monitoring:analytics:1:v2:state"
     for number in range(4):
         with Redis.from_url(isolated_services.redis_url(number)) as client:
             assert not client.exists(state_key)
@@ -362,6 +476,56 @@ def test_partial_bundle_is_rejected(snapshots):
             revision=revision, snapshot=snapshots[1], data={"market_stats": {}}
         )
     assert cache.read_analytics()[1] == expected
+
+
+@pytest.mark.parametrize("competitor", ["publish", "invalidate", "expire"])
+@pytest.mark.django_db(transaction=True)
+def test_write_after_check_cannot_replace_competing_update(
+    snapshots, monkeypatch, competitor
+):
+    old, latest = snapshots
+    revision, _ = cache.read_analytics()
+    assert revision is not None
+    first = cache.build_analytics(old)
+    assert cache.publish_analytics(revision=revision, snapshot=old, data=first)
+    checked, resume = Event(), Event()
+    main_thread = current_thread()
+    backend = caches["analytics"]
+    set_value = RedisCache.set
+
+    def pause_write(self, *args, **kwargs):
+        if current_thread() is not main_thread:
+            checked.set()
+            assert resume.wait(timeout=15)
+        return set_value(self, *args, **kwargs)
+
+    monkeypatch.setattr(RedisCache, "set", pause_write)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            cache.publish_analytics,
+            revision=revision,
+            snapshot=latest,
+            data=cache.build_analytics(latest),
+        )
+        try:
+            assert checked.wait(timeout=10)
+            if competitor == "publish":
+                newer = Snapshot.objects.create(
+                    created_at=TIMESTAMP + timedelta(days=2)
+                )
+                assert cache.publish_analytics(
+                    revision=revision, snapshot=newer, data=cache.build_analytics(newer)
+                )
+            elif competitor == "invalidate":
+                assert cache.invalidate_analytics()
+            else:
+                backend.delete(cache.STATE_KEY)
+                cache.get_revision()
+            winner = cache.read_analytics()
+        finally:
+            resume.set()
+        assert future.result(timeout=15) is False
+    assert cache.read_analytics() == winner
 
 
 @pytest.mark.django_db(transaction=True)
@@ -459,17 +623,22 @@ def test_refresh_recovers_after_redis_state_loss(snapshots, redis_client, state_
     cache.get_analytics()
     revision, _ = cache.read_analytics()
     redis_client.delete(state_key)
-    redis_client.script_flush()
     assert cache.refresh_analytics(snapshots[1].pk, ensure_owned=Mock())
     new_revision, data = cache.read_analytics()
     assert revision != new_revision and data == cache.build_analytics(snapshots[1])
 
 
 @pytest.mark.django_db(transaction=True)
-def test_http_miss_and_refresh_compete_without_old_overwrite(snapshots, monkeypatch):
+def test_http_miss_and_refresh_compete_without_old_overwrite(
+    snapshots, monkeypatch, assets, api_url
+):
     old_latest = snapshots[1]
     selected, resume = Event(), Event()
     build = cache.build_analytics
+    provider = Mock(return_value=assets)
+    monkeypatch.setattr(
+        "crypto.snapshot_service.CoinGeckoProvider.get_assets", provider
+    )
 
     def slow_build(snapshot):
         if snapshot is not None and snapshot.pk == old_latest.pk:
@@ -479,7 +648,9 @@ def test_http_miss_and_refresh_compete_without_old_overwrite(snapshots, monkeypa
 
     def request():
         try:
-            return cache.get_analytics()
+            response = APIClient().get(api_url("market-stats"))
+            assert response.status_code == 200
+            return response.json()
         finally:
             connections.close_all()
 
@@ -488,10 +659,15 @@ def test_http_miss_and_refresh_compete_without_old_overwrite(snapshots, monkeypa
         future = pool.submit(request)
         try:
             assert selected.wait(timeout=10)
-            newer = Snapshot.objects.create(created_at=TIMESTAMP + timedelta(days=1))
-            assert cache.refresh_analytics(newer.pk, ensure_owned=Mock())
+            saved = tasks.collect_snapshot.apply(
+                kwargs={"source": "coingecko"}, throw=True
+            ).get()
+            newer = Snapshot.objects.get(pk=saved["snapshot_id"])
             expected = build(newer)
+            assert cache.read_analytics()[1] == expected
+            provider.assert_called_once_with()
         finally:
             resume.set()
-        assert future.result(timeout=15) == expected
+        result = future.result(timeout=15)
+    assert result == expected["market_stats"]
     assert cache.read_analytics()[1] == expected

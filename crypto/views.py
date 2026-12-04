@@ -17,6 +17,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from rest_framework import status
+from rest_framework.decorators import action
 from rest_framework.exceptions import (
     AuthenticationFailed,
     ErrorDetail,
@@ -52,13 +53,30 @@ from providers import ProviderUnavailableError
 from . import analytics_cache, schema, services
 from .exceptions import error_response, format_error
 from .filters import CoinPriceFilterSet, SnapshotOrderingFilter
-from .models import CoinPrice, Snapshot, WatchlistItem
-from .pagination import CoinHistoryCursorPagination
+from .models import CoinPrice, Portfolio, Snapshot, WatchlistItem
+from .pagination import CoinHistoryCursorPagination, PortfolioPageNumberPagination
 from .permissions import IsAdminOrReadOnly
+from .portfolio_service import (
+    BalanceAmountOverflowError,
+    BalanceNotInitializedError,
+    InsufficientBalanceError,
+    InsufficientPositionAmountError,
+    InvalidMarketPriceError,
+    InvalidPortfolioInputError,
+    MarketPriceNotFoundError,
+    PortfolioPositionNotFoundError,
+    PortfolioService,
+)
 from .serializers import (
     CoinHistorySerializer,
     CoinPriceSerializer,
     MarketStatsSerializer,
+    PortfolioBuyRequestSerializer,
+    PortfolioBuyResponseSerializer,
+    PortfolioPositionResponseSerializer,
+    PortfolioSellRequestSerializer,
+    PortfolioSellResponseSerializer,
+    PortfolioSummaryResponseSerializer,
     SnapshotDetailSerializer,
     SnapshotListSerializer,
     SnapshotTaskRequestSerializer,
@@ -359,6 +377,179 @@ class WatchlistViewSet(ListModelMixin, GenericViewSet[WatchlistItem]):
                 if isinstance(exc, ProviderUnavailableError):
                     detail = "Провайдер временно недоступен. Повторите запрос позже."
                 return error_response(detail, code, response_status)
+        return super().handle_exception(exc)
+
+
+@extend_schema_view(
+    list=extend_schema(
+        summary="Личный портфель",
+        description=(
+            "JWT обязателен. Возвращаются только собственные позиции, по 10 на "
+            "страницу. Оценка использует последний снимок; позиции без цены "
+            "остаются в списке с null в текущих показателях. Денежные значения "
+            "возвращаются строками Decimal."
+        ),
+        tags=["Портфель"],
+        responses={
+            200: PortfolioPositionResponseSerializer(many=True),
+            404: schema.NOT_FOUND,
+            **schema.AUTHENTICATED_ERRORS,
+        },
+        examples=[schema.PORTFOLIO_POSITION_EXAMPLE],
+    ),
+)
+class PortfolioViewSet(GenericViewSet[Portfolio]):
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+    http_method_names = ["get", "post", "head", "options"]
+    filter_backends = ()
+    pagination_class = PortfolioPageNumberPagination
+    # GenericAPIView stubs assume a model serializer for GenericViewSet[Portfolio].
+    serializer_class = PortfolioPositionResponseSerializer  # type: ignore[assignment]
+    queryset = Portfolio.objects.none()
+
+    error_responses: ClassVar[dict[type[Exception], tuple[str, int]]] = {
+        InvalidPortfolioInputError: (
+            "validation_error",
+            status.HTTP_400_BAD_REQUEST,
+        ),
+        PortfolioPositionNotFoundError: (
+            "portfolio_position_not_found",
+            status.HTTP_404_NOT_FOUND,
+        ),
+        InsufficientBalanceError: (
+            "insufficient_balance",
+            status.HTTP_409_CONFLICT,
+        ),
+        InsufficientPositionAmountError: (
+            "insufficient_position_amount",
+            status.HTTP_409_CONFLICT,
+        ),
+        BalanceNotInitializedError: (
+            "balance_not_initialized",
+            status.HTTP_409_CONFLICT,
+        ),
+        MarketPriceNotFoundError: (
+            "market_price_unavailable",
+            status.HTTP_409_CONFLICT,
+        ),
+        InvalidMarketPriceError: (
+            "market_price_unavailable",
+            status.HTTP_409_CONFLICT,
+        ),
+        BalanceAmountOverflowError: (
+            "balance_amount_overflow",
+            status.HTTP_409_CONFLICT,
+        ),
+    }
+
+    def get_queryset(self) -> QuerySet[Portfolio]:
+        return Portfolio.objects.filter(user=cast(User, self.request.user))
+
+    def list(self, request: Request, *args: object, **kwargs: str) -> Response:
+        pagination = self.paginator
+        if not isinstance(pagination, PortfolioPageNumberPagination):
+            raise RuntimeError("Для портфеля требуется PageNumberPagination")
+        count = PortfolioService.count_positions(user=cast(User, request.user))
+        limit, offset = pagination.get_page_window(request, count)
+        page = PortfolioService.list_positions(
+            user=cast(User, request.user),
+            limit=limit,
+            offset=offset,
+            count=count,
+        )
+        serializer = PortfolioPositionResponseSerializer(
+            instance=page["results"],  # type: ignore[arg-type]
+            many=True,
+        )
+        return pagination.get_paginated_response(serializer.data)
+
+    @extend_schema(
+        summary="Купить монету",
+        description=(
+            "Списывает стоимость сделки с баланса текущего пользователя и создает "
+            "позицию. Владелец передается только из JWT. Денежные значения — "
+            "строки Decimal без округления до центов."
+        ),
+        tags=["Портфель"],
+        request=PortfolioBuyRequestSerializer,
+        responses={
+            201: PortfolioBuyResponseSerializer,
+            400: schema.VALIDATION_ERROR,
+            **schema.PORTFOLIO_ERRORS,
+            **schema.AUTHENTICATED_ERRORS,
+        },
+        examples=[schema.PORTFOLIO_BUY_REQUEST_EXAMPLE, schema.PORTFOLIO_BUY_EXAMPLE],
+    )
+    @action(detail=False, methods=["post"], url_path="buy")
+    def buy(self, request: Request, *args: object, **kwargs: str) -> Response:
+        serializer = PortfolioBuyRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = PortfolioService.buy(
+            user=cast(User, request.user),
+            symbol=serializer.validated_data["symbol"],
+            amount=serializer.validated_data["amount"],
+        )
+        response_serializer = PortfolioBuyResponseSerializer(instance=result)
+        return Response(response_serializer.data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(
+        summary="Продать позицию",
+        description=(
+            "Продает заданное количество из собственной позиции. Чужой и "
+            "несуществующий ID дают одинаковый 404. При полной продаже "
+            "remaining_amount равен null. Денежные значения — строки Decimal."
+        ),
+        tags=["Портфель"],
+        request=PortfolioSellRequestSerializer,
+        responses={
+            200: PortfolioSellResponseSerializer,
+            400: schema.VALIDATION_ERROR,
+            **schema.PORTFOLIO_ERRORS,
+            **schema.AUTHENTICATED_ERRORS,
+        },
+        examples=[
+            schema.PORTFOLIO_SELL_REQUEST_EXAMPLE,
+            schema.PORTFOLIO_SELL_EXAMPLE,
+        ],
+    )
+    @action(detail=False, methods=["post"], url_path="sell")
+    def sell(self, request: Request, *args: object, **kwargs: str) -> Response:
+        serializer = PortfolioSellRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = PortfolioService.sell(
+            user=cast(User, request.user),
+            position_id=serializer.validated_data["position_id"],
+            amount=serializer.validated_data["amount"],
+        )
+        response_serializer = PortfolioSellResponseSerializer(instance=result)
+        return Response(response_serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Сводка портфеля",
+        description=(
+            "Считает показатели по всему портфелю текущего пользователя. Если "
+            "хотя бы одна позиция не оценена последним снимком, holdings_value, "
+            "total_value и unrealized_profit_loss равны null."
+        ),
+        tags=["Портфель"],
+        responses={
+            200: PortfolioSummaryResponseSerializer,
+            409: schema.PORTFOLIO_ERRORS[409],
+            **schema.AUTHENTICATED_ERRORS,
+        },
+        examples=[schema.PORTFOLIO_SUMMARY_EXAMPLE],
+    )
+    @action(detail=False, methods=["get"], url_path="summary")
+    def summary(self, request: Request, *args: object, **kwargs: str) -> Response:
+        result = PortfolioService.summary(user=cast(User, request.user))
+        serializer = PortfolioSummaryResponseSerializer(instance=result)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def handle_exception(self, exc: Exception) -> Response:
+        for error_class, (code, response_status) in self.error_responses.items():
+            if isinstance(exc, error_class):
+                return error_response(str(exc), code, response_status)
         return super().handle_exception(exc)
 
 

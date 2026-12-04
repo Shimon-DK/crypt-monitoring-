@@ -161,6 +161,88 @@ WATCHLIST_EXAMPLE = OpenApiExample(
 WATCHLIST_CREATE_EXAMPLE = OpenApiExample(
     "Добавить Bitcoin", value={"symbol": "BTC"}, request_only=True
 )
+PORTFOLIO_POSITION = {
+    "id": 7,
+    "symbol": "BTC",
+    "amount": "0.500000000000000000",
+    "buy_price": "60000.000000000000",
+    "bought_at": "2026-10-01T12:00:00Z",
+    "current_price": "62000.000000000000",
+    "current_value": "31000.000000000000000000000000000000",
+    "unrealized_profit_loss": "1000.000000000000000000000000000000",
+}
+PORTFOLIO_POSITION_EXAMPLE = OpenApiExample(
+    "Позиция портфеля",
+    value=PORTFOLIO_POSITION,
+    response_only=True,
+)
+PORTFOLIO_BUY_REQUEST_EXAMPLE = OpenApiExample(
+    "Покупка Bitcoin",
+    value={"symbol": "BTC", "amount": "0.500000000000000000"},
+    request_only=True,
+)
+PORTFOLIO_BUY_EXAMPLE = OpenApiExample(
+    "Покупка выполнена",
+    value={
+        "position": {
+            "id": 7,
+            "symbol": "BTC",
+            "amount": "0.500000000000000000",
+            "buy_price": "62000.000000000000",
+            "bought_at": "2026-10-01T12:00:00Z",
+        },
+        "price": "62000.000000000000",
+        "spent": "31000.000000000000000000000000000000",
+        "balance": "69000.000000000000000000000000000000",
+    },
+    response_only=True,
+)
+PORTFOLIO_SELL_REQUEST_EXAMPLE = OpenApiExample(
+    "Продажа Bitcoin",
+    value={"position_id": 7, "amount": "0.250000000000000000"},
+    request_only=True,
+)
+PORTFOLIO_SELL_EXAMPLE = OpenApiExample(
+    "Продажа выполнена",
+    value={
+        "position_id": 7,
+        "amount_sold": "0.250000000000000000",
+        "price": "62000.000000000000",
+        "proceeds": "15500.000000000000000000000000000000",
+        "remaining_amount": "0.250000000000000000",
+        "balance": "84500.000000000000000000000000000000",
+    },
+    response_only=True,
+)
+PORTFOLIO_SUMMARY_EXAMPLE = OpenApiExample(
+    "Сводка портфеля",
+    value={
+        "cash_balance": "69000.000000000000000000000000000000",
+        "cost_basis": "30000.000000000000000000000000000000",
+        "holdings_value": "31000.000000000000000000000000000000",
+        "total_value": "100000.000000000000000000000000000000",
+        "unrealized_profit_loss": "1000.000000000000000000000000000000",
+        "unpriced_positions": 0,
+    },
+    response_only=True,
+)
+PORTFOLIO_ERRORS = {
+    400: OpenApiResponse(
+        ErrorSerializer,
+        description="Неверные поля запроса; code=validation_error.",
+    ),
+    404: OpenApiResponse(
+        ErrorSerializer,
+        description="Позиция не найдена у текущего пользователя.",
+    ),
+    409: OpenApiResponse(
+        ErrorSerializer,
+        description=(
+            "Операция невозможна: баланс, доступное количество или актуальная "
+            "цена недоступны либо баланс не вмещает результат сделки."
+        ),
+    ),
+}
 TASK_REQUEST_EXAMPLE = OpenApiExample(
     "Сбор трех монет", value={"source": "coingecko", "top": 3}, request_only=True
 )

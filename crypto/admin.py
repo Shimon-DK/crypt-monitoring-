@@ -5,7 +5,7 @@ from django.contrib import admin
 from django.db import transaction
 
 from . import analytics_cache
-from .models import CoinPrice, Snapshot
+from .models import Balance, CoinPrice, Portfolio, Snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -19,9 +19,13 @@ def _invalidate_after_commit() -> None:
 if TYPE_CHECKING:
     CoinPriceInlineBase = admin.TabularInline[CoinPrice, Snapshot]
     SnapshotAdminBase = admin.ModelAdmin[Snapshot]
+    BalanceAdminBase = admin.ModelAdmin[Balance]
+    PortfolioAdminBase = admin.ModelAdmin[Portfolio]
 else:
     CoinPriceInlineBase = admin.TabularInline
     SnapshotAdminBase = admin.ModelAdmin
+    BalanceAdminBase = admin.ModelAdmin
+    PortfolioAdminBase = admin.ModelAdmin
 
 
 class CoinPriceInline(CoinPriceInlineBase):
@@ -48,3 +52,30 @@ class SnapshotAdmin(SnapshotAdminBase):
         super().delete_queryset(request, queryset)
         # Одна инвалидация на массовую операцию, включая каскадные удаления цен.
         transaction.on_commit(_invalidate_after_commit, using=queryset.db)
+
+
+@admin.register(Balance)
+class BalanceAdmin(BalanceAdminBase):
+    list_display = ("user", "amount")
+    actions = None
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(Portfolio)
+class PortfolioAdmin(PortfolioAdminBase):
+    list_display = ("user", "symbol", "amount", "buy_price", "bought_at")
+    actions = None
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

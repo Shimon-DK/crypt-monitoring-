@@ -59,11 +59,11 @@ def create_coin(snapshot, **overrides):
     return CoinPrice.objects.create(snapshot=snapshot, **values)
 
 
-def test_api_root_links_to_snapshot_coin_and_watchlist_lists(api_client):
+def test_api_root_links_to_snapshot_coin_watchlist_and_portfolio_lists(api_client):
     response = api_client.get("/api/v1/", HTTP_ACCEPT="application/json")
 
     assert response.status_code == 200
-    assert set(response.json()) == {"snapshots", "coins", "watchlist"}
+    assert set(response.json()) == {"snapshots", "coins", "watchlist", "portfolio"}
     snapshots_url = response.json()["snapshots"]
     assert urlsplit(snapshots_url).path == "/api/v1/snapshots/"
     assert api_client.get(snapshots_url).status_code == 200
@@ -73,6 +73,9 @@ def test_api_root_links_to_snapshot_coin_and_watchlist_lists(api_client):
     watchlist_url = response.json()["watchlist"]
     assert urlsplit(watchlist_url).path == "/api/v1/watchlist/"
     assert api_client.get(watchlist_url).status_code == 401
+    portfolio_url = response.json()["portfolio"]
+    assert urlsplit(portfolio_url).path == "/api/v1/portfolio/"
+    assert api_client.get(portfolio_url).status_code == 401
 
 
 @pytest.mark.parametrize("route", ["root", "list", "detail"])

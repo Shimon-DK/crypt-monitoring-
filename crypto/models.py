@@ -1,6 +1,8 @@
+from decimal import Decimal
+
 from django.conf import settings
 from django.db import models
-from django.db.models.functions import Lower
+from django.db.models.functions import Lower, Upper
 from django.utils import timezone
 
 SYMBOL_MAX_LENGTH = 20
@@ -64,5 +66,58 @@ class WatchlistItem(models.Model):
             models.UniqueConstraint(
                 fields=["user", "symbol"],
                 name="crypto_watchlistitem_user_symbol_uniq",
+            ),
+        ]
+
+
+class Balance(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="balance",
+    )
+    amount = models.DecimalField(
+        max_digits=60,
+        decimal_places=30,
+        default=Decimal("0"),
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gte=0),
+                name="crypto_balance_amount_nonnegative",
+            ),
+        ]
+
+
+class Portfolio(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="portfolio_positions",
+    )
+    symbol = models.CharField(max_length=SYMBOL_MAX_LENGTH)
+    amount = models.DecimalField(max_digits=30, decimal_places=18)
+    buy_price = models.DecimalField(max_digits=30, decimal_places=12)
+    bought_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="crypto_portfolio_amount_positive",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(buy_price__gt=0),
+                name="crypto_portfolio_buy_price_positive",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(symbol=""),
+                name="crypto_portfolio_symbol_nonempty",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(symbol=Upper("symbol")),
+                name="crypto_portfolio_symbol_uppercase",
             ),
         ]

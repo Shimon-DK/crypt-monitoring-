@@ -1,6 +1,6 @@
 from collections.abc import Iterable, Mapping
-from decimal import Decimal
-from typing import Any, cast
+from decimal import Decimal, getcontext
+from typing import Any, TypedDict, cast
 from uuid import UUID
 
 from django.contrib.auth import get_user_model
@@ -11,7 +11,13 @@ from rest_framework_simplejwt.serializers import (
     TokenRefreshSerializer as SimpleJWTTokenRefreshSerializer,
 )
 
-from .models import CoinPrice, Snapshot, WatchlistItem
+from .models import SYMBOL_MAX_LENGTH, CoinPrice, Snapshot, WatchlistItem
+from .portfolio_service import (
+    BuyResult,
+    PortfolioPositionView,
+    PortfolioSummary,
+    SellResult,
+)
 from .services import MarketStats
 from .snapshot_service import SNAPSHOT_SOURCES
 
@@ -99,6 +105,167 @@ class WatchlistItemSerializer(serializers.Serializer[WatchlistItem]):
     id = serializers.IntegerField(read_only=True)
     # Исходный тип и пробелы сохраняются для проверки symbol в сервисе.
     symbol = serializers.JSONField(allow_null=True)
+
+
+class PortfolioBuyRequest(TypedDict):
+    symbol: str
+    amount: Decimal
+
+
+class PortfolioSellRequest(TypedDict):
+    position_id: int
+    amount: Decimal
+
+
+class PortfolioSymbolField(serializers.CharField):
+    def to_internal_value(self, data: object) -> str:
+        if not isinstance(data, str):
+            raise serializers.ValidationError("symbol должен быть строкой.")
+        return super().to_internal_value(data)
+
+
+class PortfolioBuyRequestSerializer(serializers.Serializer[PortfolioBuyRequest]):
+    symbol = PortfolioSymbolField(
+        max_length=SYMBOL_MAX_LENGTH,
+        trim_whitespace=True,
+    )
+    amount = serializers.DecimalField(
+        max_digits=30,
+        decimal_places=18,
+        min_value=Decimal("0.000000000000000001"),
+    )
+
+
+class PortfolioSellRequestSerializer(serializers.Serializer[PortfolioSellRequest]):
+    position_id = serializers.IntegerField(min_value=1)
+    amount = serializers.DecimalField(
+        max_digits=30,
+        decimal_places=18,
+        min_value=Decimal("0.000000000000000001"),
+    )
+
+
+class PortfolioPositionResponseSerializer(
+    serializers.Serializer[PortfolioPositionView]
+):
+    id = serializers.IntegerField()
+    symbol = serializers.CharField()
+    amount = serializers.DecimalField(
+        max_digits=30, decimal_places=18, coerce_to_string=True
+    )
+    buy_price = serializers.DecimalField(
+        max_digits=30, decimal_places=12, coerce_to_string=True
+    )
+    bought_at = serializers.DateTimeField()
+    current_price = serializers.DecimalField(
+        max_digits=30,
+        decimal_places=12,
+        coerce_to_string=True,
+        allow_null=True,
+    )
+    current_value = serializers.DecimalField(
+        max_digits=60,
+        decimal_places=30,
+        coerce_to_string=True,
+        allow_null=True,
+    )
+    unrealized_profit_loss = serializers.DecimalField(
+        max_digits=60,
+        decimal_places=30,
+        coerce_to_string=True,
+        allow_null=True,
+    )
+
+
+class PortfolioTradePositionResponseSerializer(serializers.Serializer[object]):
+    id = serializers.IntegerField()
+    symbol = serializers.CharField()
+    amount = serializers.DecimalField(
+        max_digits=30, decimal_places=18, coerce_to_string=True
+    )
+    buy_price = serializers.DecimalField(
+        max_digits=30, decimal_places=12, coerce_to_string=True
+    )
+    bought_at = serializers.DateTimeField()
+
+
+class PortfolioAggregateDecimalField(serializers.DecimalField):
+    def quantize(self, value: Decimal) -> Decimal:
+        if self.decimal_places is None:
+            return value
+        context = getcontext().copy()
+        context.prec = max(
+            context.prec,
+            max(1, value.adjusted() + 1) + self.decimal_places + 1,
+        )
+        return value.quantize(
+            Decimal(1).scaleb(-self.decimal_places),
+            rounding=self.rounding,
+            context=context,
+        )
+
+
+class PortfolioBuyResponseSerializer(serializers.Serializer[BuyResult]):
+    position = PortfolioTradePositionResponseSerializer()
+    price = serializers.DecimalField(
+        max_digits=30, decimal_places=12, coerce_to_string=True
+    )
+    spent = serializers.DecimalField(
+        max_digits=60, decimal_places=30, coerce_to_string=True
+    )
+    balance = serializers.DecimalField(
+        max_digits=60, decimal_places=30, coerce_to_string=True
+    )
+
+
+class PortfolioSellResponseSerializer(serializers.Serializer[SellResult]):
+    position_id = serializers.IntegerField()
+    amount_sold = serializers.DecimalField(
+        max_digits=30, decimal_places=18, coerce_to_string=True
+    )
+    price = serializers.DecimalField(
+        max_digits=30, decimal_places=12, coerce_to_string=True
+    )
+    proceeds = serializers.DecimalField(
+        max_digits=60, decimal_places=30, coerce_to_string=True
+    )
+    remaining_amount = serializers.DecimalField(
+        max_digits=30,
+        decimal_places=18,
+        coerce_to_string=True,
+        allow_null=True,
+    )
+    balance = serializers.DecimalField(
+        max_digits=60, decimal_places=30, coerce_to_string=True
+    )
+
+
+class PortfolioSummaryResponseSerializer(serializers.Serializer[PortfolioSummary]):
+    cash_balance = serializers.DecimalField(
+        max_digits=60, decimal_places=30, coerce_to_string=True
+    )
+    cost_basis = PortfolioAggregateDecimalField(
+        max_digits=None, decimal_places=30, coerce_to_string=True
+    )
+    holdings_value = PortfolioAggregateDecimalField(
+        max_digits=None,
+        decimal_places=30,
+        coerce_to_string=True,
+        allow_null=True,
+    )
+    total_value = PortfolioAggregateDecimalField(
+        max_digits=None,
+        decimal_places=30,
+        coerce_to_string=True,
+        allow_null=True,
+    )
+    unrealized_profit_loss = PortfolioAggregateDecimalField(
+        max_digits=None,
+        decimal_places=30,
+        coerce_to_string=True,
+        allow_null=True,
+    )
+    unpriced_positions = serializers.IntegerField()
 
 
 class MarketStatsSerializer(serializers.Serializer[MarketStats]):

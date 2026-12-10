@@ -1,5 +1,6 @@
 import sqlite3
 from contextlib import nullcontext
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -11,6 +12,26 @@ from django.urls import reverse
 from collection import CryptoCollection
 from models import CryptoAsset
 from test_support.isolation import clear_test_cache
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    # Новые тесты без метки всё равно выполняются в группе Integration tests.
+    unit_modules = {
+        "test_collection.py",
+        "test_models.py",
+        "test_outputs.py",
+        "test_provider_factory.py",
+        "test_provider_symbols.py",
+        "test_providers.py",
+        "test_retry.py",
+        "test_service.py",
+        "test_settings.py",
+    }
+    test_root = Path(__file__).parent
+    for item in items:
+        if item.path.parent == test_root and item.path.name in unit_modules:
+            item.add_marker(pytest.mark.unit)
 
 
 @pytest.fixture

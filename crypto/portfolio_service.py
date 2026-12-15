@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
+from functools import partial
 from typing import TYPE_CHECKING, TypedDict, cast
 
 from django.db import connection, transaction
 
+from .events import log_event
 from .models import SYMBOL_MAX_LENGTH, Balance, CoinPrice, Portfolio, Snapshot
 
 if TYPE_CHECKING:
@@ -405,6 +408,12 @@ class PortfolioService:
             price = _latest_execution_price(normalized_symbol)
             spent = _trade_value(quantity, price)
             if balance.amount < spent:
+                log_event(
+                    logging.WARNING,
+                    "buy_rejected",
+                    user_id=user.pk,
+                    symbol=normalized_symbol,
+                )
                 raise InsufficientBalanceError("Недостаточно средств для покупки")
 
             with localcontext() as context:
@@ -417,6 +426,16 @@ class PortfolioService:
                 symbol=normalized_symbol,
                 amount=quantity,
                 buy_price=price,
+            )
+            transaction.on_commit(
+                partial(
+                    log_event,
+                    logging.INFO,
+                    "buy_coin",
+                    user_id=user.pk,
+                    symbol=normalized_symbol,
+                ),
+                robust=True,
             )
 
         return {
@@ -456,6 +475,12 @@ class PortfolioService:
                 raise PortfolioPositionNotFoundError("Позиция не найдена") from exc
 
             if quantity > position.amount:
+                log_event(
+                    logging.WARNING,
+                    "sell_rejected",
+                    user_id=user.pk,
+                    symbol=position.symbol,
+                )
                 raise InsufficientPositionAmountError(
                     "Количество продажи превышает остаток позиции"
                 )
@@ -478,6 +503,16 @@ class PortfolioService:
 
             balance.amount = new_balance
             balance.save(update_fields=["amount"])
+            transaction.on_commit(
+                partial(
+                    log_event,
+                    logging.INFO,
+                    "sell_position",
+                    user_id=user.pk,
+                    symbol=position.symbol,
+                ),
+                robust=True,
+            )
 
         return {
             "position_id": position_id,

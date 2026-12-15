@@ -1,4 +1,4 @@
-"""Проверяет готовность контейнера без нового HTTP-маршрута и записи данных."""
+"""Проверяет готовность контейнера и его процесса."""
 
 import os
 import socket
@@ -6,26 +6,16 @@ from contextlib import closing
 from http.client import HTTPConnection
 from pathlib import Path
 
-import psycopg2
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError, CommandParser
-from django.db import connection
 from redis import Redis
 
 from config import celery_app
+from crypto.health import check_postgresql
 
 
 def check_dependencies() -> None:
-    parameters = {
-        **connection.get_connection_params(),
-        "connect_timeout": 2,
-        "options": "-c statement_timeout=2000",
-    }
-    with closing(psycopg2.connect(**parameters)) as database:
-        with database.cursor() as cursor:
-            cursor.execute("SELECT 1")
-            if cursor.fetchone() != (1,):
-                raise RuntimeError
+    check_postgresql()
     cache_url = settings.CACHES["default"]["LOCATION"]
     if not isinstance(cache_url, str):
         raise RuntimeError

@@ -72,7 +72,9 @@ URL-форму: управляющие символы и пробелы запи
 
 Нужны Docker Desktop с Linux engine и Docker Compose v2. Запуск рассчитан на
 локальную разработку и проверку инфраструктуры, не на production deployment.
-HTTP доступен только на `http://localhost/`, порт хоста 80 должен быть свободен.
+Приложение доступно на `http://localhost/`. Перед запуском проверьте, что
+свободны локальные порты 80 (Nginx), 9090 (Prometheus), 3000 (Grafana)
+и 5601 (Kibana).
 PostgreSQL, Redis и Gunicorn не публикуют порты на хост. Redis доступен без
 пароля только внутри сети проекта; другие контейнеры в этой сети считаются
 доверенными. Для обращения worker к API провайдера нужен исходящий интернет.
@@ -89,6 +91,11 @@ Copy-Item .env.docker.example .env.docker
 `source="cmc"`, независимо от `EXCHANGE_PROVIDER`; расписание и интервал
 1200 секунд не меняются. Запуск Beat будет выполнять реальные обращения
 к CoinMarketCap и сохранять снимки в локальную БД.
+
+Для ELK задайте в `.env.docker` три разных случайных пароля длиной от 20
+символов из `A–Z a–z 0–9 _ -`. Переменные `ELASTIC_PASSWORD`, `KIBANA_PASSWORD`
+и `LOGSTASH_PASSWORD` нужны для `elastic`, `kibana_system` и `django_logstash`.
+На новом томе выполните [первичную настройку ELK](#elk-stack) до первого `make up`.
 
 Не используйте рабочий `.env` как файл Compose: `.env.docker` передаётся явно,
 а адреса БД и Redis задаются внутри Compose через Docker DNS. Broker, results,
@@ -208,6 +215,87 @@ migrate должен завершиться с кодом 0, beat ждёт worke
 `pytest-temp` исключён из области Ruff. Для одних только тестов/quality
 `.env.docker` не требуется. Образы PostgreSQL/Redis для тестов подготовьте ниже.
 
+### Prometheus и Grafana
+
+`make up` поднимает и мониторинг. Откройте [Prometheus Targets](http://127.0.0.1:9090/targets)
+и проверьте, что `django` и `celery` имеют состояние `UP`. Интервал опроса
+15 с, таймаут 5 с. Внутренние адреса — `web:8000/metrics/` и
+`worker:9808/metrics`. У них нет опубликованных портов, Nginx возвращает
+404 для `/metrics` и `/metrics/`. Для проверки конфигурации выполните
+`Invoke-Compose exec -T prometheus promtool check config /etc/prometheus/prometheus.yml`.
+
+В [Grafana](http://127.0.0.1:3000/) при первом входе смените начальный пароль
+администратора. Источник Prometheus (UID `prometheus`) и
+[Crypt Monitoring](http://127.0.0.1:3000/d/crypto) (UID `crypto`) загружаются
+из файлов автоматически. История и настройки хранятся в `prometheus_data`
+и `grafana_data`. Семь панелей показывают RPS по обработчикам, p50/p95/p99
+времени ответа, частоту ошибок по статусам 4xx/5xx, SQL-запросы в секунду,
+долю попаданий по префиксу, число и среднюю длительность сборов за час.
+
+* Для проверки кеша повторите GET `/api/v1/analytics/market-stats/` и
+  `/api/v1/snapshots/{id}/` для существующего снимка. Сравните в Prometheus
+  `crypto_cache_total` до и после опроса. Холодное чтение даёт `miss`,
+  повторное — `hit`. После сбора аналитика уже может быть прогрета.
+  Detail учитывает успешные JSON GET/HEAD, отсутствие ревизии даёт `miss`.
+* После запуска по расписанию проверьте
+  `crypto_collect_snapshot_duration_seconds_count` и соответствующий `_sum`.
+  Учитывается длительность последней попытки с SUCCESS или FAILURE.
+  RETRY, пропуск занятого lock и другие задачи не учитываются.
+  Для графиков нужны минимум две выборки и трафик в окне.
+  `increase` оценивает число сборов по выборкам, панель округляет результат.
+
+Gunicorn включает `PROMETHEUS_ENABLED` и готовит `/tmp/prometheus-web` до
+запуска двух workers. Celery получает отдельный tmpfs `/run/prometheus-celery`
+до старта Python. Каждый сервис использует свой `PROMETHEUS_MULTIPROC_DIR`.
+Единственный HTTP-экспортёр Celery работает в родительском процессе worker.
+Не задавайте эти переменные глобально для management-команд и тестов.
+
+### ELK Stack
+
+При первом запуске из корня проекта подготовьте Elasticsearch 9.6.0 и
+сервисные учётные записи. Используйте функцию `Invoke-Compose` из раздела
+выше. Скрипт вызывает штатные API Elasticsearch для роли записи в
+`django-logs-*`, сервисных паролей и шаблона полей.
+
+```powershell
+Invoke-Compose up -d --wait elasticsearch
+Invoke-Compose exec -T elasticsearch bash setup.sh
+Invoke-Compose up -d --wait --build
+```
+
+Для следующих запусков достаточно `make up` или последней команды.
+Logstash и Kibana ждут Elasticsearch. Web и Celery могут работать без ELK.
+Пароль `elastic` задаётся при создании БД. Изменение файла окружения
+само по себе не меняет пароли в существующей БД. Храните их вне Git.
+
+Войдите в [Kibana](http://127.0.0.1:5601/) как `elastic` с локальным
+`ELASTIC_PASSWORD`. Один раз импортируйте
+[`docker/kibana/crypto.ndjson`](docker/kibana/crypto.ndjson) через
+**Stack Management → Saved Objects → Import** в пространство Default.
+Сначала проверьте возможные конфликты с существующими объектами.
+В Discover выберите Data View `django-logs-*` с полем времени `@timestamp`.
+После покупки подставьте фактический ID пользователя в KQL
+`event: "buy_coin" and user_id: 1` и выберите интервал, включающий операцию.
+Сессия **errors-only** отбирает ERROR и CRITICAL, **user-activity** — записи
+с `user_id`. Dashboard **Crypt Monitoring - Django logs** содержит столбчатую
+диаграмму по уровням и таблицу десяти самых частых сообщений.
+
+Каждое событие — строка JSON в UTF-8 с полями `timestamp`, `level`, `logger`,
+`event`, `message`. В зависимости от операции добавляются `user_id`, `symbol`,
+`provider`, `task_id`. Покупки и продажи записываются после commit.
+В Compose `LOGSTASH_ENABLED` включён для web и worker. Краткий сбой TCP
+обрабатывает фоновый поток. Буфер в памяти ограничен примерно 1024 событиями
+на процесс, срок хранения в кеше 300 с. При переполнении, длительном отказе
+или перезапуске процесса возможны потери. TCP не подтверждает индексацию.
+
+Это локальный single-node стенд в доверенной сети без TLS. Внутренние
+порты Elasticsearch 9200, Logstash 5000 и 9600 не опубликованы.
+Вход TCP Logstash не аутентифицирует отправителя. Не подключайте к этой
+сети недоверенные контейнеры. Для Elasticsearch отключён mmap, системные
+параметры хоста менять не требуется. `make down` сохраняет `elasticsearch_data`
+с индексами и объектами Kibana, а также `logstash_data` с данными Logstash.
+Следите за диском, автоматическая очистка индексов проекта не настроена.
+
 ### Данные, права и прокси
 
 PostgreSQL 18 хранит данные в `postgres_data:/var/lib/postgresql`, стандартный
@@ -259,9 +347,132 @@ Healthchecks периодические: изменение статуса не 
 
 Для диагностики используйте `make ps`, `Invoke-Compose logs --tail=100 migrate`
 и `Invoke-Compose exec -T nginx nginx -t`. Проверьте Docker Desktop Linux engine,
-свободный порт 80, env-настройки и результат migrate. Проверка состояния web:
+порты 80, 9090, 3000 и 5601, env-настройки и результат migrate. Проверка состояния web:
 `Invoke-Compose exec -T web python -B manage.py check_runtime_health web`.
 Не публикуйте логи без проверки на чувствительные данные внешних провайдеров.
+
+### Проверка зависимостей и Grafana Alerting
+
+`GET /health/` проходит через Nginx без JWT и DRF throttling. PostgreSQL
+выполняет `SELECT 1` с таймаутами подключения и запроса по 2 с. В default
+cache проверяется запись и чтение уникального ключа с TTL 10 с. Kombu
+открывает соединение с брокером без повторных попыток и отправки задач.
+Работоспособность worker отдельно проверяет Docker.
+
+HTTP 200 при успехе и пример HTTP 503 при отказе кеша:
+
+```json
+{"status":"ok","checks":{"postgresql":"ok","redis":"ok","celery_broker":"ok"}}
+```
+
+```json
+{"status":"degraded","checks":{"postgresql":"ok","redis":"error","celery_broker":"ok"}}
+```
+
+При общем отказе Redis одновременно возможны ошибки кеша и брокера.
+Правило **Django unavailable** проверяет доступность сбора метрик web.
+При ответе 503 от `/health/` опрос `/metrics/` всё ещё может быть успешным.
+Grafana читает `up{job="django"}` из Prometheus каждые 15 с. При Last < 1
+начинается Pending, через минуту непрерывного отказа — Alerting. При 1
+состояние возвращается в Normal. При No Data и Error сохраняется последнее
+состояние, поэтому сбой источника может задержать обнаружение или восстановление.
+Для Grafana 13.4.0 в `docker/grafana/grafana.ini` включён настраиваемый
+шаг планировщика 15 с. Стандартный шаг 10 с несовместим с этим правилом.
+
+### Sentry
+
+Ошибки Django, DRF и Celery отправляются в облачный Sentry только при
+`DJANGO_ENVIRONMENT=production` и непустом `SENTRY_DSN`. По умолчанию окружение
+`development`. Одного `DJANGO_DEBUG=False` недостаточно. В pytest и CI отправка
+отключена. Ошибки NotFound, Http404 и Throttled (404, 429) исключены.
+Сохраняются тип исключения, кадры стека и безопасные названия событий.
+Для авторизованной ошибки Django или DRF добавляется только `user.id`. Заголовки, cookies,
+тело запроса, локальные переменные, SQL и произвольный текст исключений удаляются.
+
+Проверка владельцем на отдельном стенде с тестовыми данными:
+
+1. В [Sentry](https://sentry.io/pricing/) выберите бесплатный Developer.
+   В Projects → Create Project выберите Django, команду и имя проекта.
+   В Settings → Projects → ваш проект → Client Keys (DSN) скопируйте DSN
+   только в локальный `.env.docker` (для запуска без Docker используйте `.env`).
+   Установите обе переменные выше. Не публикуйте файл и вывод окружения.
+2. **До первой ошибки** откройте [Monitors → Alerts → Create Alert](https://docs.sentry.io/product/monitors-and-alerts/alerts/create-alerts/).
+   Источник — выбранный проект, окружение All Environments для нового проекта,
+   триггер A new issue is created. В Then выберите Notify on preferred channel
+   → Member → свой аккаунт. Задайте имя и сохраните правило. В личных
+   [настройках уведомлений](https://docs.sentry.io/product/notifications/notification-settings/)
+   включите Email для Alerts и проверьте адрес в Email Routing.
+3. На уже подготовленном стенде с работающими зависимостями примените настройки
+   пересозданием web и worker. Простой restart не перечитывает переменные.
+
+   ```powershell
+   docker compose --env-file .env.docker up -d --no-deps --build web worker
+   docker compose --env-file .env.docker exec web python manage.py raise_test_error
+   ```
+
+4. Ненулевой код и `RuntimeError: CRYPT-17 Sentry test error` ожидаемы.
+   В Issues откройте событие, проверьте стек с `raise_test_error.py` и отдельно
+   письмо во входящих или спаме. Повторный запуск может попасть в прежнюю группу
+   и не вызвать New issue. Команда выполняется без пользователя.
+5. Для проверки `user.id` используйте отдельного активного пользователя
+   `sentry-test` на тестовом стенде. Следующий запрос проходит JWT-аутентификацию.
+   Подмена чтения watchlist действует только внутри процесса shell.
+
+   ```powershell
+   @'
+   from unittest.mock import patch
+   from django.contrib.auth import get_user_model
+   from rest_framework.test import APIClient
+   from rest_framework_simplejwt.tokens import AccessToken
+   import sentry_sdk
+   user = get_user_model().objects.get(username="sentry-test", is_active=True)
+   client = APIClient()
+   client.credentials(HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(user)}")
+   with patch("crypto.services.list_watchlist_items", side_effect=RuntimeError("test")):
+       response = client.get("/api/v1/watchlist/", HTTP_HOST="localhost")
+   assert response.status_code == 500
+   sentry_sdk.flush(timeout=2)
+   '@ | docker compose --env-file .env.docker exec -T web python manage.py shell
+   ```
+
+   Вставляйте блок без отступа списка. В Issues сравните User ID нового события
+   с ID этого пользователя. Не вызывайте сбои на рабочей системе. После проверки
+   верните локальные настройки и снова пересоздайте сервисы.
+
+### Совместная приёмка наблюдаемости
+
+1. Используйте отдельную копию текущего кандидата без рабочих файлов окружения.
+   Создайте там `.env.docker` из шаблона, заполните его для тестового стенда
+   и задайте новое уникальное `COMPOSE_PROJECT_NAME`. Только в копии замените
+   тег `crypt-monitoring:local` на отдельный тестовый тег, а при занятом порту
+   80 замените `127.0.0.1:80:80` на `127.0.0.1:18104:80`. Проверьте свободные
+   порты и фактическое имя проекта через `Invoke-Compose ps` из этой копии.
+   Все команды, включая Sentry, выполняйте там же. Не удаляйте тома.
+2. Выполните [инициализацию ELK и импорт NDJSON](#elk-stack). Проверьте
+   `/health/`, оба targets, семь панелей Grafana под нагрузкой и после сбора
+   Celery. Выполните покупку на тестовые средства и найдите `buy_coin` по
+   `user_id` в Discover. Проверьте обе поисковые сессии и панель Kibana.
+3. Подготовьте [проект Sentry и правило New issue](#sentry) до первой ошибки.
+4. Владелец создаёт бота через `/newbot` у BotFather, добавляет в тестовый
+   чат и получает Chat ID. В Grafana откройте Alerts & IRM → Alerting →
+   Notification configuration → Contact points. Создайте
+   [Telegram](https://grafana.com/docs/grafana/latest/alerting/configure-notifications/manage-contact-points/integrations/configure-telegram/),
+   введите токен и Chat ID только в UI. Проверьте Test и сохраните.
+   В Notification policies создайте дочернюю политику с меткой
+   `service=django` и этим получателем. Правило из файла редактировать не нужно.
+   Без настройки контакта Grafana запускается, доставка в Telegram отсутствует.
+5. Если нужно отдельное письмо Grafana, передайте контейнеру Grafana через
+   локальную конфигурацию вне Git настройки существующего SMTP-сервера
+   `GF_SMTP_ENABLED=true`, `GF_SMTP_HOST`, `GF_SMTP_FROM_ADDRESS` и при
+   необходимости `GF_SMTP_USER`, `GF_SMTP_PASSWORD`. Пересоздайте Grafana,
+   добавьте интеграцию Email в тот же contact point и проверьте доставку.
+   Письмо Sentry проверяется отдельно.
+6. Выполните обе проверки Sentry выше. На согласованном стенде откройте
+   Alert rules, выполните `Invoke-Compose stop web`, дождитесь Pending,
+   Alerting и уведомления. Даже при ошибке доставки восстановите web командой
+   `Invoke-Compose start web`. Дождитесь Normal и HTTP 200. Учитывайте время
+   опроса и группировки уведомлений. Сохраните снимки панелей, поиска, ошибок,
+   состояний и реальных уведомлений без ключей и личных данных.
 
 ## Безопасные проверки
 

@@ -1,0 +1,44 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: Django availability
+    folder: Crypt Monitoring
+    interval: 15s
+    rules:
+      - uid: django-down
+        title: Django unavailable
+        condition: C
+        for: 1m
+        noDataState: KeepLast
+        execErrState: KeepLast
+        labels:
+          service: django
+        annotations:
+          summary: Prometheus не может опросить Django в течение минуты
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 60, to: 0}
+            model:
+              refId: A
+              expr: 'up{job="django"}'
+              instant: true
+              range: false
+              datasource: {type: prometheus, uid: prometheus}
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              datasource: {type: __expr__, uid: __expr__}
+              conditions:
+                - evaluator: {type: lt, params: [1]}

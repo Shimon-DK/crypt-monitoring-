@@ -341,6 +341,12 @@ def isolated_services():
         environment.start()
         _active_environment = environment
         with patch.dict(os.environ, environment.environment()):
+            # До первого импорта клиента исключаем запись в рабочие каталоги.
+            os.environ.pop("PROMETHEUS_MULTIPROC_DIR", None)
+            os.environ.pop("prometheus_multiproc_dir", None)
+            os.environ["LOGSTASH_ENABLED"] = "false"
+            os.environ["DJANGO_ENVIRONMENT"] = "development"
+            os.environ["SENTRY_DSN"] = ""
             yield environment
     finally:
         _active_environment = None

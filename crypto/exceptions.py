@@ -6,8 +6,10 @@ from django.http.multipartparser import MultiPartParserError
 from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import exception_handler, set_rollback
+from structlog.contextvars import bound_contextvars
 
 from .api_logging import log_unexpected_exception
+from .sentry import capture_error
 
 HTTP_ERRORS = {
     400: ("Некорректный запрос.", "bad_request"),
@@ -61,7 +63,15 @@ def api_exception_handler(exc: Exception, context: dict[str, Any]) -> Response |
         return None
     if response is None or response.status_code == 500:
         response = error_response(*HTTP_ERRORS[500], status_code=500)
-        log_unexpected_exception(exc, response)
+        # Уже аутентифицированный DRF-пользователь. Повторно не запускаем
+        # аутентификацию при обработке ошибки и не сохраняем сам request.
+        user = getattr(context.get("request"), "_user", None)
+        with bound_contextvars(
+            api_action=getattr(context.get("view"), "action", None),
+            api_user_id=getattr(user, "pk", None),
+        ):
+            log_unexpected_exception(exc, response)
+            capture_error(exc, user_id=getattr(user, "pk", None))
         return response
 
     detail = response.data

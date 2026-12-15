@@ -84,7 +84,12 @@ from .serializers import (
     UserTokenRefreshSerializer,
     WatchlistItemSerializer,
 )
-from .snapshot_cache import REVISION_HEADER, REVISION_META, snapshot_revision
+from .snapshot_cache import (
+    DETAIL_RENDERED,
+    REVISION_HEADER,
+    REVISION_META,
+    snapshot_revision,
+)
 from .tasks import collect_snapshot
 
 if TYPE_CHECKING:
@@ -209,6 +214,7 @@ class SnapshotViewSet(ReadOnlyModelViewSet[Snapshot]):
     )
     @method_decorator(vary_on_headers(REVISION_HEADER))
     def retrieve(self, request: Request, *args: object, **kwargs: str) -> Response:
+        request.META[DETAIL_RENDERED] = True
         response = super().retrieve(request, *args, **kwargs)
         if (
             not request.META[REVISION_META]

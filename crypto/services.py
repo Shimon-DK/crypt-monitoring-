@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import logging
 from enum import Enum
 from typing import TYPE_CHECKING, TypedDict, cast
 
 from django.db import IntegrityError, transaction
 from django.db.models import Avg, Max, Min, QuerySet, Sum
 
+from providers import CoinGeckoProvider, CoinMarketCapProvider, ProviderUnavailableError
+
+from .events import log_event
 from .models import SYMBOL_MAX_LENGTH, CoinPrice, Snapshot, WatchlistItem
 
 if TYPE_CHECKING:
@@ -55,7 +59,33 @@ def add_watchlist_item(
     if WatchlistItem.objects.filter(user=user, symbol=symbol).exists():
         raise DuplicateWatchlistItemError("Монета уже есть в списке отслеживания")
 
-    if not provider.symbol_exists(symbol):
+    source = "other"
+    if isinstance(provider, CoinGeckoProvider):
+        source = "coingecko"
+    elif isinstance(provider, CoinMarketCapProvider):
+        source = "cmc"
+    log_event(
+        logging.INFO, "validate_symbol", user_id=user.pk, symbol=symbol, provider=source
+    )
+    try:
+        known = provider.symbol_exists(symbol)
+    except ProviderUnavailableError:
+        log_event(
+            logging.ERROR,
+            "provider_error",
+            user_id=user.pk,
+            symbol=symbol,
+            provider=source,
+        )
+        raise
+    if not known:
+        log_event(
+            logging.WARNING,
+            "symbol_unknown",
+            user_id=user.pk,
+            symbol=symbol,
+            provider=source,
+        )
         raise UnknownSymbolError("Монета не найдена у провайдера")
 
     try:

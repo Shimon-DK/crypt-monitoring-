@@ -9,7 +9,7 @@ x-application: &application
   tmpfs:
     - /tmp:rw,noexec,nosuid,size=64m
   restart: unless-stopped
-  environment:
+  environment: &application-environment
     DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Задайте DJANGO_SECRET_KEY в .env.docker}
     DJANGO_DEBUG: "False"
     DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
@@ -83,6 +83,13 @@ services:
 
   web:
     <<: *application
+    environment:
+      <<: *application-environment
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1},web
+      GUNICORN_CMD_ARGS: --no-control-socket --config config/gunicorn.py
+      DJANGO_ENVIRONMENT: ${DJANGO_ENVIRONMENT:-development}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      LOGSTASH_ENABLED: "true"
     depends_on: *runtime-dependencies
     healthcheck:
       <<: *application-health
@@ -90,7 +97,17 @@ services:
 
   worker:
     <<: *application
-    command: [celery, -A, config, worker, --loglevel=INFO, --hostname=worker@%h]
+    # Docker создаёт пустой tmpfs до запуска Python, общий только для prefork.
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /run/prometheus-celery:rw,noexec,nosuid,size=32m,uid=10001,mode=0700
+    environment:
+      <<: *application-environment
+      PROMETHEUS_MULTIPROC_DIR: /run/prometheus-celery
+      DJANGO_ENVIRONMENT: ${DJANGO_ENVIRONMENT:-development}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      LOGSTASH_ENABLED: "true"
+    command: [celery, -A, config, worker, --loglevel=INFO, --hostname=worker@%h, --include=crypto.celery_metrics]
     stop_grace_period: 60s
     depends_on: *runtime-dependencies
     healthcheck:
@@ -136,7 +153,124 @@ services:
       retries: 3
       start_period: 30s
 
+  prometheus:
+    image: prom/prometheus:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - prometheus_data:/prometheus
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, -T, "3", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  grafana:
+    image: grafana/grafana:latest
+    restart: unless-stopped
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./docker/grafana/grafana.ini:/etc/grafana/grafana.ini:ro
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/etc/grafana/dashboards:ro
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, -T, "3", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      node.store.allow_mmap: "false"
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.autoconfiguration.enabled: "false"
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?Задайте ELASTIC_PASSWORD}
+      KIBANA_PASSWORD: ${KIBANA_PASSWORD:?Задайте KIBANA_PASSWORD}
+      LOGSTASH_PASSWORD: ${LOGSTASH_PASSWORD:?Задайте LOGSTASH_PASSWORD}
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+      - ./docker/elasticsearch/setup.sh:/usr/share/elasticsearch/setup.sh:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          printf 'user = "elastic:%s"\n' "$${ELASTIC_PASSWORD}" | curl -fsS -K -
+          'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=3s'
+          | grep -q '"timed_out":false'
+      interval: 10s
+      timeout: 6s
+      retries: 18
+      start_period: 30s
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:9.6.0
+    restart: unless-stopped
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      LS_JAVA_OPTS: -Xms512m -Xmx512m
+      LOGSTASH_PASSWORD: ${LOGSTASH_PASSWORD:?Задайте LOGSTASH_PASSWORD}
+      PIPELINE_WORKERS: "2"
+      XPACK_MONITORING_ENABLED: "false"
+    volumes:
+      - logstash_data:/usr/share/logstash/data
+      - ./docker/logstash/pipeline:/usr/share/logstash/pipeline:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS http://localhost:9600/_node/pipelines/main | grep -q '"main"'
+          && bash -c 'exec 3<>/dev/tcp/127.0.0.1/5000'
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:9.6.0
+    restart: unless-stopped
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5601:5601"
+    environment:
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+      ELASTICSEARCH_USERNAME: kibana_system
+      ELASTICSEARCH_PASSWORD: ${KIBANA_PASSWORD:?Задайте KIBANA_PASSWORD}
+      TELEMETRY_ENABLED: "false"
+    healthcheck:
+      test:
+        - CMD
+        - /usr/share/kibana/node/default/bin/node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:5601/api/status')
+          .then(r => r.json()).then(s => process.exit(s.status.overall.level === 'available' ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 10s
+      timeout: 6s
+      retries: 24
+      start_period: 40s
+
 volumes:
+  elasticsearch_data:
+  logstash_data:
+  prometheus_data:
+  grafana_data:
   postgres_data:
   redis_data:
   celerybeat_data:

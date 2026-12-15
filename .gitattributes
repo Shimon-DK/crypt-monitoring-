@@ -1,0 +1,2 @@
+docker/elasticsearch/setup.sh text eol=lf
+docker/kibana/crypto.ndjson -text

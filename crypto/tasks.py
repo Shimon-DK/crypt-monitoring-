@@ -2,11 +2,13 @@ import logging
 from functools import partial
 
 from celery import shared_task
+from celery.exceptions import Retry
 from celery.utils.time import get_exponential_backoff_interval
 from django.db import transaction
 from requests.exceptions import ConnectionError, HTTPError, Timeout
 
 from .analytics_cache import refresh_analytics
+from .events import log_event
 from .snapshot_lock import SnapshotLock, SnapshotLockError
 from .snapshot_service import SnapshotResult, collect_market_snapshot
 
@@ -55,6 +57,24 @@ def diagnostic_task():
 )
 def collect_snapshot(self, source="cmc", top=3):
     """Собирает снимок рынка и возвращает результат для JSON."""
+    emit = partial(log_event, task_id=self.request.id, provider=source)
+    emit(logging.INFO, "snapshot_started")
+    try:
+        outcome = _collect_snapshot(self, source, top)
+    except Retry:
+        emit(logging.WARNING, "snapshot_retry")
+        raise
+    except Exception:
+        emit(logging.ERROR, "snapshot_failed")
+        raise
+    if outcome.get("status") == "skipped":
+        emit(logging.WARNING, "snapshot_skipped")
+    else:
+        emit(logging.INFO, "snapshot_completed")
+    return outcome
+
+
+def _collect_snapshot(self, source, top):
     result: SnapshotResult | None = None
     try:
         with SnapshotLock() as lease:

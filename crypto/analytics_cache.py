@@ -7,6 +7,7 @@ from datetime import UTC
 from typing import Any
 from uuid import uuid4
 
+from django.conf import settings
 from django.core.cache import caches
 from django_redis import get_redis_connection
 from django_redis.cache import RedisCache
@@ -154,6 +155,10 @@ def refresh_analytics(snapshot_id: int, *, ensure_owned: Callable[[], None]) -> 
 
 def get_analytics() -> dict[str, Any]:
     revision, cached = read_analytics()
+    if settings.PROMETHEUS_ENABLED:
+        from .metrics import cache_lookups
+
+        cache_lookups.labels("analytics", "hit" if cached is not None else "miss").inc()
     if cached is not None:
         return cached
 

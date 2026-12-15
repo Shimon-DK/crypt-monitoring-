@@ -3,6 +3,7 @@ from django.contrib import admin
 from django.urls import URLPattern, URLResolver, include, path, re_path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
+from crypto.health import health
 from crypto.views import APITokenObtainPairView, APITokenRefreshView
 
 api_urlpatterns: list[URLPattern | URLResolver] = [
@@ -26,9 +27,15 @@ api_urlpatterns: list[URLPattern | URLResolver] = [
 ]
 
 urlpatterns: list[URLPattern | URLResolver] = [
+    path("health/", health, name="health"),
     path("admin/", admin.site.urls),
     re_path(r"^api/(?P<version>v1)/", include(api_urlpatterns)),
 ]
+
+if settings.PROMETHEUS_ENABLED:
+    from django_prometheus.exports import ExportToDjangoView  # type: ignore[import-untyped]
+
+    urlpatterns.append(path("metrics/", ExportToDjangoView, name="metrics"))
 
 if settings.DEBUG_TOOLBAR_ENABLED:
     from debug_toolbar.toolbar import debug_toolbar_urls

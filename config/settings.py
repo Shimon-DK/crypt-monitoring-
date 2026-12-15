@@ -28,6 +28,7 @@ debug_value = required_env("DJANGO_DEBUG").lower()
 if debug_value not in {"true", "false"}:
     raise ImproperlyConfigured("DJANGO_DEBUG must be True or False.")
 DEBUG = debug_value == "true"
+DJANGO_ENVIRONMENT = os.environ.get("DJANGO_ENVIRONMENT", "development")
 
 
 def allowed_hosts_from_env():
@@ -117,6 +118,13 @@ if DEBUG_TOOLBAR_ENABLED:
     INTERNAL_IPS = ["127.0.0.1", "::1"]
     DEBUG_TOOLBAR_CONFIG = {"TOOLBAR_STORE_CLASS": "debug_toolbar.store.MemoryStore"}
 
+PROMETHEUS_ENABLED = os.environ.get("PROMETHEUS_ENABLED", "").lower() == "true"
+if PROMETHEUS_ENABLED:
+    INSTALLED_APPS.append("django_prometheus")
+    MIDDLEWARE.insert(0, "django_prometheus.middleware.PrometheusBeforeMiddleware")
+    MIDDLEWARE.append("crypto.metrics.PrometheusAfterMiddleware")
+    PROMETHEUS_EXPORT_MIGRATIONS = False
+
 ROOT_URLCONF = "config.urls"
 TEMPLATES = [
     {
@@ -134,6 +142,8 @@ TEMPLATES = [
 ]
 WSGI_APPLICATION = "config.wsgi.application"
 
+# Пересылаем только события приложения и уже обработанные ошибки CRYPT-11.
+LOGSTASH_ENABLED = os.environ.get("LOGSTASH_ENABLED", "").lower() == "true"
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
@@ -141,12 +151,19 @@ LOGGING = {
         "safe_api_errors": {"()": "crypto.api_logging.SafeAPIErrorFilter"},
     },
     "formatters": {
+        "event": {"()": "crypto.events.EventFormatter"},
         "api_error": {
             "format": "{levelname} {name}: {message}",
             "style": "{",
         },
     },
     "handlers": {
+        "events": {
+            "class": "crypto.logstash.LogstashHandler"
+            if LOGSTASH_ENABLED
+            else "logging.StreamHandler",
+            "formatter": "event",
+        },
         "api_error_console": {
             "class": "logging.StreamHandler",
             "level": "WARNING",
@@ -158,6 +175,11 @@ LOGGING = {
         },
     },
     "loggers": {
+        "crypto.events": {
+            "handlers": ["events"],
+            "level": "INFO",
+            "propagate": False,
+        },
         "django.request": {
             "filters": ["safe_api_errors"],
         },
@@ -168,7 +190,9 @@ LOGGING = {
             "propagate": False,
         },
         "crypto.api.errors": {
-            "handlers": ["api_error_console"],
+            "handlers": ["api_error_console", "events"]
+            if LOGSTASH_ENABLED
+            else ["api_error_console"],
             "level": "WARNING",
             # Independent of DEBUG; no propagation into Django/email/root handlers.
             "propagate": False,
@@ -178,7 +202,11 @@ LOGGING = {
 
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.postgresql",
+        "ENGINE": (
+            "django_prometheus.db.backends.postgresql"
+            if PROMETHEUS_ENABLED
+            else "django.db.backends.postgresql"
+        ),
         "NAME": required_env("POSTGRES_DB"),
         "USER": required_env("POSTGRES_USER"),
         "PASSWORD": required_env("POSTGRES_PASSWORD"),

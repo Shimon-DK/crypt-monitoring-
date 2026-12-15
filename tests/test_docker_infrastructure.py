@@ -1,5 +1,6 @@
 """Проверки инфраструктуры без рабочего .env, БД и Docker Engine."""
 
+import configparser
 import json
 import os
 import runpy
@@ -216,7 +217,7 @@ def dependency_clients(infrastructure_environment, monkeypatch):
     connect = Mock(return_value=database)
     redis = Mock()
     redis.ping.return_value = True
-    monkeypatch.setattr(health.psycopg2, "connect", connect)
+    monkeypatch.setattr("crypto.health.psycopg2.connect", connect)
     monkeypatch.setattr(health.Redis, "from_url", Mock(return_value=redis))
     return database, redis, connect
 
@@ -320,6 +321,9 @@ def compose_configuration(tmp_path_factory):
         "DJANGO_ALLOWED_HOSTS": "localhost,127.0.0.1",
         "EXCHANGE_PROVIDER": "coingecko",
         "COMPOSE_PROJECT_NAME": "crypt12-static-test",
+        "ELASTIC_PASSWORD": "synthetic-elastic-test-only",
+        "KIBANA_PASSWORD": "synthetic-kibana-test-only",
+        "LOGSTASH_PASSWORD": "synthetic-logstash-test-only",
     }
     result = subprocess.run(
         [
@@ -345,18 +349,79 @@ def compose_configuration(tmp_path_factory):
 
 def test_compose_keeps_private_services_and_persistent_data(compose_configuration):
     services = compose_configuration["services"]
-    assert set(services) == {"db", "redis", "migrate", "web", "worker", "beat", "nginx"}
+    assert set(services) == {
+        "db",
+        "redis",
+        "migrate",
+        "web",
+        "worker",
+        "beat",
+        "nginx",
+        "prometheus",
+        "grafana",
+        "elasticsearch",
+        "logstash",
+        "kibana",
+    }
+    public = {"nginx": 80, "prometheus": 9090, "grafana": 3000, "kibana": 5601}
     for name, service in services.items():
-        assert bool(service.get("ports")) == (name == "nginx")
-    published = services["nginx"]["ports"][0]
-    assert (published["host_ip"], str(published["published"]), published["target"]) == (
-        "127.0.0.1",
-        "80",
-        80,
-    )
+        ports = service.get("ports", [])
+        if name not in public:
+            assert not ports
+            continue
+        (published,) = ports
+        assert (
+            published["host_ip"],
+            str(published["published"]),
+            published["target"],
+        ) == ("127.0.0.1", str(public[name]), public[name])
+    for name, target in (
+        ("prometheus", "/prometheus"),
+        ("grafana", "/var/lib/grafana"),
+        ("elasticsearch", "/usr/share/elasticsearch/data"),
+        ("logstash", "/usr/share/logstash/data"),
+    ):
+        service = services[name]
+        assert service["healthcheck"]["test"]
+        mounts = service["volumes"]
+        assert any(m["type"] == "volume" and m["target"] == target for m in mounts)
+        assert all(m["read_only"] for m in mounts if m["type"] == "bind")
+    assert not services["prometheus"].get("depends_on")
+    assert services["prometheus"]["image"] == "prom/prometheus:latest"
+    assert services["grafana"]["image"] == "grafana/grafana:latest"
+    assert services["kibana"]["healthcheck"]["test"]
+    for service in ("elasticsearch", "logstash", "kibana"):
+        assert services[service]["image"] == (
+            f"docker.elastic.co/{service}/{service}:9.6.0"
+        )
+    for name in ("logstash", "kibana"):
+        assert (
+            services[name]["depends_on"]["elasticsearch"]["condition"]
+            == "service_healthy"
+        )
+    for name in ("web", "worker", "beat", "migrate"):
+        assert not {"elasticsearch", "logstash", "kibana"}.intersection(
+            services[name]["depends_on"]
+        )
+        assert not any(
+            key in services[name]["environment"]
+            for key in ("ELASTIC_PASSWORD", "KIBANA_PASSWORD", "LOGSTASH_PASSWORD")
+        )
     assert services["db"]["volumes"][0]["target"] == "/var/lib/postgresql"
     assert services["beat"]["volumes"][0]["type"] == "volume"
     assert services["beat"]["volumes"][0]["target"] == "/var/lib/celery"
+
+
+def test_grafana_scheduler_supports_15_second_rule(compose_configuration):
+    grafana = compose_configuration["services"]["grafana"]
+    config = configparser.ConfigParser()
+    mount = next(
+        m for m in grafana["volumes"] if m["target"] == "/etc/grafana/grafana.ini"
+    )
+    config.read(mount["source"], encoding="utf-8")
+    assert config.getboolean("feature_toggles", "configurableSchedulerTick")
+    assert config["unified_alerting"]["scheduler_tick_interval"] == "15s"
+    assert config["unified_alerting"]["min_interval"] == "15s"
 
 
 def test_compose_preserves_web_cmd_and_gates_runtime(compose_configuration):

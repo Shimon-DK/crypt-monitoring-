@@ -39,7 +39,14 @@ pretty = true
 exclude = ['(^|/)\.(venv|git|mypy_cache|ruff_cache|pytest_cache|agents|codex)(/|$)']
 
 [[tool.mypy.overrides]]
-module = ["service", "crypto.services", "crypto.snapshot_service", "crypto.views", "crypto.serializers"]
+module = [
+    "service",
+    "crypto.services",
+    "crypto.snapshot_service",
+    "crypto.portfolio_service",
+    "crypto.views",
+    "crypto.serializers",
+]
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
 

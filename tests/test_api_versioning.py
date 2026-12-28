@@ -14,6 +14,10 @@ ROUTES = [
     ("coin-history-list", "coins/", {}),
     ("watchlist-list", "watchlist/", {}),
     ("watchlist-detail", "watchlist/42/", {"pk": 42}),
+    ("portfolio-list", "portfolio/", {}),
+    ("portfolio-buy", "portfolio/buy/", {}),
+    ("portfolio-sell", "portfolio/sell/", {}),
+    ("portfolio-summary", "portfolio/summary/", {}),
     ("market-stats", "analytics/market-stats/", {}),
     ("top-movers", "analytics/top-movers/", {}),
     ("volume-leaders", "analytics/volume-leaders/", {}),
@@ -33,6 +37,8 @@ def test_global_versioning_allows_only_v1():
 
 def test_shared_api_url_resolves_version_and_route_parameters(api_url):
     assert api_url("coin-history-list") == "/api/v1/coins/"
+    assert api_url("portfolio-list") == "/api/v1/portfolio/"
+    assert api_url("portfolio-buy") == "/api/v1/portfolio/buy/"
     assert api_url("snapshot-detail", pk=42) == "/api/v1/snapshots/42/"
     assert api_url("task-status", task_id=TASK_ID) == f"/api/v1/tasks/{TASK_ID}/"
 
@@ -73,6 +79,10 @@ def test_unsupported_versions_return_404(version, suffix):
         ("get", "snapshots/", 200),
         ("get", "coins/", 200),
         ("get", "watchlist/", 401),
+        ("get", "portfolio/", 401),
+        ("post", "portfolio/buy/", 401),
+        ("post", "portfolio/sell/", 401),
+        ("get", "portfolio/summary/", 401),
         ("get", "analytics/market-stats/", 200),
         ("get", "analytics/top-movers/", 200),
         ("get", "analytics/volume-leaders/", 200),

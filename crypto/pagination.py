@@ -5,10 +5,11 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import TypeVar, cast
 
+from django.core.paginator import InvalidPage
 from django.db.models import Model, Q, QuerySet
 from django.utils.timezone import is_naive
 from rest_framework.exceptions import NotFound
-from rest_framework.pagination import Cursor, CursorPagination
+from rest_framework.pagination import Cursor, CursorPagination, PageNumberPagination
 from rest_framework.request import Request
 from rest_framework.utils.urls import remove_query_param
 from rest_framework.views import APIView
@@ -17,6 +18,25 @@ from .models import CoinPrice
 
 _Model = TypeVar("_Model", bound=Model)
 _Row = TypeVar("_Row")
+
+
+class PortfolioPageNumberPagination(PageNumberPagination):
+    """Стандартные ссылки PageNumberPagination для SQL-страницы сервиса."""
+
+    def get_page_window(self, request: Request, count: int) -> tuple[int, int]:
+        self.request = request
+        self.page_size = self.get_page_size(request)
+        if self.page_size is None:
+            raise RuntimeError("Для портфеля должен быть задан размер страницы")
+
+        paginator = self.django_paginator_class(range(count), self.page_size)
+        page_number = self.get_page_number(request, paginator)
+        try:
+            self.page = paginator.page(page_number)
+        except InvalidPage as exc:
+            raise NotFound(self.invalid_page_message) from exc
+        self.display_page_controls = paginator.num_pages > 1
+        return self.page_size, (self.page.number - 1) * self.page_size
 
 
 class CoinHistoryCursorPagination(CursorPagination):

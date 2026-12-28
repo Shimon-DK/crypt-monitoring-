@@ -413,5 +413,6 @@ def test_api_root_contains_watchlist(api_client):
     response = api_client.get("/api/v1/")
 
     assert response.status_code == 200
-    assert set(response.json()) == {"snapshots", "coins", "watchlist"}
+    assert set(response.json()) == {"snapshots", "coins", "watchlist", "portfolio"}
     assert urlsplit(response.json()["watchlist"]).path == "/api/v1/watchlist/"
+    assert urlsplit(response.json()["portfolio"]).path == "/api/v1/portfolio/"

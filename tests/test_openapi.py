@@ -130,6 +130,10 @@ def test_schema_covers_only_v1_routes(schema_document):
         "/api/v1/coins/": {"get"},
         "/api/v1/watchlist/": {"get", "post"},
         "/api/v1/watchlist/{id}/": {"delete"},
+        "/api/v1/portfolio/": {"get"},
+        "/api/v1/portfolio/buy/": {"post"},
+        "/api/v1/portfolio/sell/": {"post"},
+        "/api/v1/portfolio/summary/": {"get"},
         "/api/v1/tasks/snapshots/": {"post"},
         "/api/v1/tasks/{task_id}/": {"get"},
         "/api/v1/analytics/market-stats/": {"get"},
@@ -188,6 +192,10 @@ def test_jwt_bearer_security_matches_permissions(schema_document):
         ("/api/v1/watchlist/", "get"),
         ("/api/v1/watchlist/", "post"),
         ("/api/v1/watchlist/{id}/", "delete"),
+        ("/api/v1/portfolio/", "get"),
+        ("/api/v1/portfolio/buy/", "post"),
+        ("/api/v1/portfolio/sell/", "post"),
+        ("/api/v1/portfolio/summary/", "get"),
         ("/api/v1/tasks/snapshots/", "post"),
         ("/api/v1/tasks/{task_id}/", "get"),
     ]:
@@ -238,6 +246,81 @@ def test_watchlist_schema_has_separate_input_and_output(schema_document):
     assert {"400", "401", "409", "429", "503"} <= set(operation["responses"])
 
 
+def test_portfolio_schema_documents_requests_responses_and_decimal_strings(
+    schema_document,
+):
+    paths = schema_document["paths"]
+    buy = paths["/api/v1/portfolio/buy/"]["post"]
+    buy_request = component(
+        schema_document,
+        buy["requestBody"]["content"]["application/json"]["schema"],
+    )
+    buy_response = component(
+        schema_document,
+        buy["responses"]["201"]["content"]["application/json"]["schema"],
+    )
+    assert set(buy_request["properties"]) == {"symbol", "amount"}
+    assert buy_request["properties"]["amount"]["type"] == "string"
+    assert set(buy_response["properties"]) == {"position", "price", "spent", "balance"}
+    assert buy_response["properties"]["spent"]["type"] == "string"
+    assert {"400", "401", "409", "429", "500"} <= set(buy["responses"])
+
+    sell = paths["/api/v1/portfolio/sell/"]["post"]
+    sell_request = component(
+        schema_document,
+        sell["requestBody"]["content"]["application/json"]["schema"],
+    )
+    sell_response = component(
+        schema_document,
+        sell["responses"]["200"]["content"]["application/json"]["schema"],
+    )
+    assert set(sell_request["properties"]) == {"position_id", "amount"}
+    assert set(sell_response["properties"]) == {
+        "position_id",
+        "amount_sold",
+        "price",
+        "proceeds",
+        "remaining_amount",
+        "balance",
+    }
+    assert sell_response["properties"]["remaining_amount"]["nullable"] is True
+
+    position_page = paths["/api/v1/portfolio/"]["get"]
+    page_schema = component(
+        schema_document,
+        position_page["responses"]["200"]["content"]["application/json"]["schema"],
+    )
+    properties = page_schema["properties"]
+    position = component(schema_document, properties["results"]["items"])
+    assert set(properties) == {"count", "next", "previous", "results"}
+    assert set(position["properties"]) == {
+        "id",
+        "symbol",
+        "amount",
+        "buy_price",
+        "bought_at",
+        "current_price",
+        "current_value",
+        "unrealized_profit_loss",
+    }
+    assert position["properties"]["current_value"]["nullable"] is True
+
+    summary = paths["/api/v1/portfolio/summary/"]["get"]
+    summary_schema = component(
+        schema_document,
+        summary["responses"]["200"]["content"]["application/json"]["schema"],
+    )
+    assert set(summary_schema["properties"]) == {
+        "cash_balance",
+        "cost_basis",
+        "holdings_value",
+        "total_value",
+        "unrealized_profit_loss",
+        "unpriced_positions",
+    }
+    assert summary_schema["properties"]["holdings_value"]["nullable"] is True
+
+
 @pytest.mark.parametrize(
     "path, parameters, response_fields",
     [
@@ -253,6 +336,11 @@ def test_watchlist_schema_has_separate_input_and_output(schema_document):
         ),
         (
             "/api/v1/watchlist/",
+            {"page"},
+            {"count", "next", "previous", "results"},
+        ),
+        (
+            "/api/v1/portfolio/",
             {"page"},
             {"count", "next", "previous", "results"},
         ),

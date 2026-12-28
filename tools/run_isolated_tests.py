@@ -28,12 +28,16 @@ def main():
     ):
         environment.verify()
         print("Подтверждены собственные временные PostgreSQL и Redis", flush=True)
+        # CI сохраняет данные двух прогонов для последующего объединения.
+        coverage_file = os.environ.get("CRYPT_TEST_COVERAGE_FILE") or str(
+            Path(scratch) / ".coverage"
+        )
         with (
             patch("dotenv.load_dotenv", load_test_dotenv),
             patch.dict(
                 os.environ,
                 {
-                    "COVERAGE_FILE": str(Path(scratch) / ".coverage"),
+                    "COVERAGE_FILE": coverage_file,
                     "PYTHONDONTWRITEBYTECODE": "1",
                 },
             ),

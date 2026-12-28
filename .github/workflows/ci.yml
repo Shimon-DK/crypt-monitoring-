@@ -1,0 +1,133 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  quality-and-tests:
+    name: Quality and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libpq-dev
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements-dev.txt
+      - name: Lint
+        run: .venv/bin/python -B tools/run_quality.py ruff check .
+      - name: Format
+        run: .venv/bin/python -B tools/run_quality.py ruff format --check .
+      - name: Types
+        run: .venv/bin/python -B tools/run_quality.py mypy .
+      - name: Prepare test environment
+        run: |
+          docker compose version
+          make --version
+          docker pull postgres:18-alpine
+          docker pull redis:7-alpine
+          docker pull python:3.12-slim
+          mkdir -p "$RUNNER_TEMP/crypt-coverage"
+      - name: Unit tests
+        run: |
+          export CRYPT_TEST_COVERAGE_FILE="$RUNNER_TEMP/crypt-coverage/.coverage.unit"
+          .venv/bin/python -B tools/run_isolated_tests.py tests -m unit -q --tb=short --cov --cov-report=
+      - name: Integration tests
+        run: |
+          export CRYPT_TEST_COVERAGE_FILE="$RUNNER_TEMP/crypt-coverage/.coverage.integration"
+          .venv/bin/python -B tools/run_isolated_tests.py tests -m 'not unit' -q --tb=short --cov --cov-report=
+      - name: Combine coverage
+        run: |
+          export COVERAGE_FILE="$RUNNER_TEMP/crypt-coverage/.coverage"
+          .venv/bin/python -m coverage combine "$COVERAGE_FILE.unit" "$COVERAGE_FILE.integration"
+          # Тестовые копии модулей вне репозитория уже удалены runner.
+          .venv/bin/python -m coverage report --include="$GITHUB_WORKSPACE/*"
+          .venv/bin/python -m coverage xml --include="$GITHUB_WORKSPACE/*" -o "$RUNNER_TEMP/crypt-coverage/coverage.xml"
+      - name: Upload coverage
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: ${{ runner.temp }}/crypt-coverage/coverage.xml
+          if-no-files-found: error
+
+  migrations:
+    name: Migrations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: crypt_ci
+          POSTGRES_USER: crypt_ci
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U crypt_ci -d crypt_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libpq-dev
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements-dev.txt
+      - name: Migrations
+        env:
+          PYTHON_DOTENV_DISABLED: '1'
+          DJANGO_SECRET_KEY: ci-only-django-key
+          DJANGO_DEBUG: 'False'
+          EXCHANGE_PROVIDER: coingecko
+          POSTGRES_DB: crypt_ci
+          POSTGRES_USER: crypt_ci
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+          CELERY_BROKER_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
+          CELERY_RESULT_BACKEND: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/1
+          CELERY_SNAPSHOT_LOCK_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/2
+          DJANGO_THROTTLE_CACHE_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/3
+          DJANGO_ANALYTICS_CACHE_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/4
+        run: |
+          .venv/bin/python -B manage.py makemigrations --check --dry-run
+          .venv/bin/python -B manage.py migrate --noinput
+          .venv/bin/python -B manage.py check

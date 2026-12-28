@@ -11,6 +11,13 @@ SYMBOL_MAX_LENGTH = 20
 class Snapshot(models.Model):
     created_at = models.DateTimeField(default=timezone.now)
 
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["created_at", "id"], name="crypt_snapshot_created_id_idx"
+            ),
+        ]
+
     def __str__(self) -> str:
         return f"Snapshot {self.pk}"
 
@@ -32,6 +39,13 @@ class CoinPrice(models.Model):
         return self.symbol
 
     class Meta:
+        indexes = [
+            models.Index(
+                Upper("symbol"),
+                models.F("snapshot"),
+                name="crypt_coinprice_upper_snap_idx",
+            ),
+        ]
         constraints = [
             models.UniqueConstraint(
                 models.F("snapshot"),
